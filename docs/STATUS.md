@@ -1,6 +1,6 @@
 # 專案目前狀態
 
-更新時間：2026-11-29。這是唯一的「目前狀態」文件。**全部未解問題的清單在 [real/FIELD_REVIEW.md](real/FIELD_REVIEW.md)**（11-27 整理，11-28 更新）；**下次場地的清單在 [real/tasks/2026-11-28_next_field.md](real/tasks/2026-11-28_next_field.md)**。專題範圍與時程見 [research/PROJECT_PLAN.md](research/PROJECT_PLAN.md)，每次工作的紀錄見 [research/LOGBOOK.md](research/LOGBOOK.md)（最新的在最上面）。
+更新時間：2026-11-30。這是唯一的「目前狀態」文件。**全部未解問題的清單在 [real/FIELD_REVIEW.md](real/FIELD_REVIEW.md)**（11-27 整理，11-28 更新）；**下次場地的清單在 [real/tasks/2026-11-30_next_field.md](real/tasks/2026-11-30_next_field.md)**（網路模式 D 第一次上地面）。專題範圍與時程見 [research/PROJECT_PLAN.md](research/PROJECT_PLAN.md)，每次工作的紀錄見 [research/LOGBOOK.md](research/LOGBOOK.md)（最新的在最上面）。
 
 ## 專題
 
@@ -33,7 +33,7 @@
 
 照 [real/FIELD_REVIEW.md](real/FIELD_REVIEW.md) 第五節的順序，一個一個做（Ray 11-28 同意）：
 
-1. **網路（A10）**：11-30 改成「起跑和第一個彎交給規則，之後網路」（D，`rule_start.py`）。下次場地網路模式逆、順各 2 趟驗證（場地清單還沒寫）。模擬走道加寬：純網路 0.40 m 逆 19/24、順 22/24，0.5 m 起幾乎全過，D 都 24/24（跟 C2 加寬有關）。**交接文件：[HANDOFF_2026-11-30.md](HANDOFF_2026-11-30.md)**。
+1. **網路（A10）**：11-30 改成「起跑和第一個彎交給規則，之後網路」（D，`rule_start.py`）。下次場地網路模式逆、順各 2 趟驗證（清單：[real/tasks/2026-11-30_next_field.md](real/tasks/2026-11-30_next_field.md)）。模擬走道加寬：純網路 0.40 m 逆 19/24、順 22/24，0.5 m 起幾乎全過，D 都 24/24（跟 C2 加寬有關）。**交接文件：[HANDOFF_2026-11-30.md](HANDOFF_2026-11-30.md)**。
 2. **通用性**：2-D 模擬測不同形狀和尺寸的賽道，把轉彎規則寫死的距離改成現場量。
 3. **陀螺儀（A5）**：固定的 `gyro_scale` 每天不同（11-28 變成多修 0.23 %）→ 改用牆的方向修正 EKF。
 4. **線材**：固定並低於光達掃描面、重量遮罩、開跑前自我檢查。
