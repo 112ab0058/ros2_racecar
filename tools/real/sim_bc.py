@@ -29,6 +29,13 @@ the network decided only 1 % of the steps on this field (0.8 m straights, the co
 approach takes 0.6 m). Memory dropout over all filled beams made the first ccw corner
 late (~8 cm). This sim does not show the real start failure (old44 did not lock at the
 start here).
+
+2026-11-30 corridor width (--corridor, island 0.80 m; at each width the demonstrations are
+the rule at that width and old44 is retrained on them; 2 seeds x 12 starts): 0.40 m
+teacher 12/12 12/12, network 19/24 22/24 (6 of the 7 misses in the first 0.2 lap), D and H
+24/24 24/24; 0.50 m teacher 12/12 12/12, network 23/24 24/24 (the miss in the first 0.2
+lap), D and H 24/24 24/24; 0.60 m all 24/24 (teacher 12/12). Nudged demonstration runs
+that finished: 41/72, 63/72, 72/72. The network's weak spot is the tight corridor.
 """
 import argparse
 import json
