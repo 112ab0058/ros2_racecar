@@ -5,7 +5,7 @@ import re
 
 import numpy as np
 import pytest
-from wro2026_imitation.features import (FULL_LEFT, LEFT, mirror, N_BINS, RIGHT,
+from wro2026_imitation.features import (FULL_LEFT, LEFT, mirror, N_BINS, N_INPUTS, RIGHT,
                                         scan_features, STRAIGHT)
 from wro2026_imitation.model import MLP
 from wro2026_imitation.policy import (BAD_SCAN, center_rule, check_model, Driver, inside_outline,
@@ -177,7 +177,7 @@ def test_bad_scan_stops_until_a_good_one():
 
 
 def test_model_policy_returns_the_most_likely_label():
-    model = MLP(N_BINS, seed=3)
+    model = MLP(N_INPUTS, seed=3)
     x = scan_features(corridor(0.3, 0.3))
     label, p = model_policy(model)(x)
     assert label == int(np.argmax(p)) and p.sum() == pytest.approx(1.0)
@@ -187,10 +187,21 @@ def test_check_model_refuses_other_inputs():
     good = {'half_fov_deg': 110.0, 'bin_deg': 5.0, 'max_range': 3.0,
             'labels': ['left', 'straight', 'right']}
     check_model(MLP(N_BINS), good)
+    check_model(MLP(N_INPUTS), good)
     with pytest.raises(ValueError, match='max_range'):
         check_model(MLP(N_BINS), dict(good, max_range=5.0))
     with pytest.raises(ValueError, match='layer sizes'):
         check_model(MLP(N_BINS - 2), good)
+
+
+def test_old_networks_get_the_old_inputs():
+    """Models before 2026-11-29 take N_BINS inputs (no unseen half), newer ones N_INPUTS."""
+    for n, unseen in ((N_BINS, False), (N_INPUTS, True)):
+        decide = model_policy(MLP(n, n_out=5, seed=1))
+        assert decide.unseen is unseen
+        d = Driver(decide, 0.1, 0.5)
+        d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
+        assert d.command(0.05)[3] == OK          # no shape error either way
 
 
 def test_check_model_takes_full_lock_models_and_old_ones():

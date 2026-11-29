@@ -3,7 +3,8 @@ Make training samples from recorded runs. Reads files only, no motors.
 
     ros2 run wro2026_imitation bc_extract ~/r550_map/<time> [more run folders]
 
-Writes <run folder>/dataset.npz: ranges (one row per scan), label, t, source (who drove:
+Writes <run folder>/dataset.npz: ranges (one row per scan), filled (which beams the scan
+memory or the camera filled, for train.py's memory dropout), label, t, source (who drove:
 0 Ray with the phone keys / joystick, 1 the corner rule while 自動 was held), and the
 speed and turn radii the driver used (bc_node drives with the same).
 
@@ -39,8 +40,9 @@ def read_bag(uri, scan_topic='auto'):
     """
     Return a dict from a rosbag folder.
 
-    scan_topic, scan_t, ranges, cmd_t, vx, wz (the executed commands), stops (times
-    the too-close latch began).
+    scan_topic, scan_t, ranges, filled (per beam: the scan memory or the camera filled it,
+    /scan_filled intensity >= 1; all False for /scan), cmd_t, vx, wz (the executed
+    commands), stops (times the too-close latch began).
     """
     from geometry_msgs.msg import Twist    # imported here so the tests need no ROS
     from rclpy.serialization import deserialize_message
@@ -55,13 +57,17 @@ def read_bag(uri, scan_topic='auto'):
     if scan_topic == 'auto':
         scan_topic = '/scan_filled' if '/scan_filled' in topics else '/scan'
     reader.set_filter(rosbag2_py.StorageFilter(topics=[scan_topic, '/cmd_vel_out', '/bc/state']))
-    scan_t, ranges, cmd, stops, latched = [], [], [], [], False
+    scan_t, ranges, filled, cmd, stops, latched = [], [], [], [], [], False
     while reader.has_next():
         topic, data, stamp = reader.read_next()
         t = stamp / 1e9
         if topic == scan_topic:
             scan_t.append(t)
-            ranges.append(np.array(deserialize_message(data, LaserScan).ranges, np.float32))
+            msg = deserialize_message(data, LaserScan)
+            ranges.append(np.array(msg.ranges, np.float32))
+            inten = np.array(msg.intensities, np.float32)
+            filled.append(inten >= 1.0 if len(inten) == len(msg.ranges)
+                          else np.zeros(len(msg.ranges), dtype=bool))
         elif topic == '/cmd_vel_out':
             msg = deserialize_message(data, Twist)
             cmd.append((t, msg.linear.x, msg.angular.z))
@@ -72,6 +78,7 @@ def read_bag(uri, scan_topic='auto'):
             latched = now
     c = np.array(cmd) if cmd else np.zeros((0, 3))
     return {'scan_topic': scan_topic, 'scan_t': np.array(scan_t), 'ranges': ranges,
+            'filled': filled,
             'cmd_t': c[:, 0], 'vx': c[:, 1], 'wz': c[:, 2], 'stops': stops}
 
 
@@ -113,7 +120,7 @@ def extract(folder, scan_topic='auto', drop_before_stop=DROP_BEFORE_STOP):
     labels = label_scans(scan_t, bag['cmd_t'], bag['vx'], bag['wz'])
     used = labels != NO_LABEL
     dropped = used & before_events(scan_t, bag['stops'], drop_before_stop)
-    still = used & ~dropped & ~scene_moved(scan_t, scan_features(np.stack(ranges)))
+    still = used & ~dropped & ~scene_moved(scan_t, scan_features(np.stack(ranges), unseen=False))
     keep = used & ~dropped & ~still
     src = sources(scan_t, phone_actions(folder))
     counts = collections.Counter(int(a) for a in labels[keep])
@@ -129,10 +136,13 @@ def extract(folder, scan_topic='auto', drop_before_stop=DROP_BEFORE_STOP):
     if not keep.any():
         return 0
     speed, radius, full = command_stats(bag['vx'], bag['wz'])
+    filled = bag.get('filled') or [np.zeros(len(r), dtype=bool) for r in ranges]
+    filled = np.stack(filled)
     print('%s: speed %.3f m/s, turn radius %.2f m, full lock %.2f m'
           % (folder, speed, radius, full))
     np.savez(os.path.join(folder, 'dataset.npz'), ranges=np.stack(ranges)[keep],
-             label=labels[keep], t=scan_t[keep], source=src[keep], speed=speed,
+             filled=filled[keep], label=labels[keep], t=scan_t[keep],
+             source=src[keep], speed=speed,
              turn_radius=radius, full_turn_radius=full, scan_topic=bag['scan_topic'])
     return int(keep.sum())
 

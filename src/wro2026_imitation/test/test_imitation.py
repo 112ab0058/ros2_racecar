@@ -5,11 +5,11 @@ from wro2026_imitation import extract
 from wro2026_imitation.dataset import (before_events, block_split, command_stats, label_of,
                                        label_scans, NO_LABEL, scene_moved)
 from wro2026_imitation.features import (bin_beams, FULL_LEFT, FULL_RIGHT, LABELS, LEFT,
-                                        MAX_RANGE, mirror, N_BINS, RIGHT, scan_features,
-                                        STRAIGHT)
+                                        MAX_RANGE, mirror, N_BINS, N_INPUTS, RIGHT,
+                                        scan_features, STRAIGHT)
 from wro2026_imitation.model import balanced_accuracy, confusion, MLP, train
 from wro2026_imitation.policy import check_model
-from wro2026_imitation.train import class_weights, main, mirrored
+from wro2026_imitation.train import class_weights, main, memory_dropped, mirrored
 
 BEAMS = 480
 
@@ -37,8 +37,22 @@ def test_bins_are_exact_mirror_images():
         assert sorted((BEAMS - k) % BEAMS for k in bins[i]) == sorted(bins[N_BINS - 1 - i])
 
 
-def test_no_return_counts_as_far():
-    assert scan_features(scan()).tolist() == [[1.0] * N_BINS]
+def test_no_return_counts_as_far_and_unseen():
+    assert scan_features(scan()).tolist() == [[1.0] * N_INPUTS]
+    assert scan_features(scan(), unseen=False).tolist() == [[1.0] * N_BINS]
+    assert scan_features(scan(2.0))[0, N_BINS:].tolist() == [0.0] * N_BINS
+
+
+def test_unseen_share_tells_a_blind_side_from_open_space():
+    """11-28: the black island beside the start gave no return and looked like a corner."""
+    open_left, blind_left = scan(2.9), scan(2.9)
+    left = [k for k in range(BEAMS) if 10.0 <= k * 0.75 < 110.0]
+    open_left[left] = 3.5         # far: farther than MAX_RANGE, still a return
+    blind_left[left] = np.inf     # nothing at all
+    a, b = scan_features(open_left)[0], scan_features(blind_left)[0]
+    assert a[:N_BINS].tolist() == b[:N_BINS].tolist()      # the old inputs: the same
+    assert a[N_BINS:].max() == 0.0 and b[N_BINS:].max() == 1.0
+    assert b[N_BINS:][N_BINS // 2 + 3:].min() == 1.0         # the left half of the bins
 
 
 def test_bin_takes_the_closest_obstacle():
@@ -46,13 +60,13 @@ def test_bin_takes_the_closest_obstacle():
     r[beam_at(30.0)] = 1.5
     r[beam_at(31.0)] = 0.6
     x = scan_features(r)[0]
-    assert x.min() == pytest.approx(0.6 / MAX_RANGE)
+    assert x[:N_BINS].min() == pytest.approx(0.6 / MAX_RANGE)
 
 
 def test_left_of_the_car_is_the_upper_half():
     r = scan()
     r[beam_at(45.0)] = 0.5      # +45 deg = car's left in ROS
-    assert np.argmin(scan_features(r)[0]) >= N_BINS // 2
+    assert N_BINS // 2 <= np.argmin(scan_features(r)[0][:N_BINS]) < N_BINS
 
 
 def test_mirror_reverses_inputs_and_swaps_left_right():
@@ -61,6 +75,34 @@ def test_mirror_reverses_inputs_and_swaps_left_right():
     assert m[0, 0] == N_BINS - 1 and y[0] == RIGHT
     assert mirror(x, np.array([STRAIGHT]))[1][0] == STRAIGHT
     assert mirror(x, np.array([FULL_LEFT]))[1][0] == FULL_RIGHT
+
+
+def test_mirror_reverses_both_halves_separately():
+    x = np.concatenate([np.arange(N_BINS), 100 + np.arange(N_BINS)]).astype(float)[None]
+    m, _ = mirror(x, np.array([LEFT]))
+    assert m[0, 0] == N_BINS - 1 and m[0, N_BINS - 1] == 0
+    assert m[0, N_BINS] == 100 + N_BINS - 1 and m[0, -1] == 100
+    r = scan(2.0)
+    side = [k for k in range(BEAMS) if 20.0 <= k * 0.75 < 60.0]
+    r[side] = np.inf                                     # unseen on the left
+    mirrored_scan = scan(2.0)
+    mirrored_scan[[(BEAMS - k) % BEAMS for k in side]] = np.inf
+    np.testing.assert_allclose(mirror(scan_features(r), [LEFT])[0], scan_features(mirrored_scan))
+
+
+def test_memory_dropout_removes_filled_beams_only():
+    rng = np.random.default_rng(1)
+    ranges = np.full((400, BEAMS), 0.3, dtype=np.float32)
+    filled = np.zeros((400, BEAMS), dtype=bool)
+    filled[:, [beam_at(90), beam_at(-90)]] = True          # one beam each side
+    out, rows = memory_dropped(ranges, filled, rng, 0.5)
+    assert 150 < len(rows) < 250 and len(out) == len(rows)
+    gone = ~np.isfinite(out)
+    assert not gone[:, [beam_at(0), beam_at(45)]].any()      # never a measured beam
+    left, right = gone[:, beam_at(90)], gone[:, beam_at(-90)]
+    assert (left | right).all()                     # every copy lost something
+    assert (left & right).any() and (left & ~right).any() and (right & ~left).any()
+    assert np.isfinite(ranges).all()                # the originals stay
 
 
 def test_mirroring_leaves_out_full_lock_by_default():
@@ -168,7 +210,7 @@ def test_class_weights_balance_the_classes():
 def bag(scan_t, ranges, cmd_t, vx, wz, stops=(), topic='/scan_filled'):
     return {'scan_topic': topic, 'scan_t': np.array(scan_t), 'ranges': ranges,
             'cmd_t': np.array(cmd_t), 'vx': np.array(vx), 'wz': np.array(wz),
-            'stops': list(stops)}
+            'stops': list(stops), 'filled': [np.arange(BEAMS) % 7 == 0 for _ in ranges]}
 
 
 def test_recording_without_driving_writes_no_dataset(tmp_path, monkeypatch):
@@ -193,6 +235,7 @@ def test_recording_stores_labels_who_drove_speed_and_radii(tmp_path, monkeypatch
     with np.load(tmp_path / 'dataset.npz') as d:
         labels, src = d['label'].tolist(), d['source'].tolist()
         assert n == len(labels) and str(d['scan_topic']) == '/scan_filled'
+        assert d['filled'].shape == (n, BEAMS) and d['filled'][0, 7] and not d['filled'][0, 1]
         assert labels[:10] == [STRAIGHT] * 10 and FULL_RIGHT in labels and LEFT in labels
         assert d['t'].max() <= 3.95 - 1.5                     # dropped before the stop
         assert src[:10] == [extract.HAND] * 10 and src[-1] == extract.RULE
@@ -228,7 +271,8 @@ def test_train_command_end_to_end(tmp_path, capsys):
     data = str(tmp_path / 'dataset.npz')
     np.savez(data, ranges=np.stack(ranges), label=np.array(labels, np.int8),
              t=np.arange(1500) * 0.1, source=np.zeros(1500, np.int8), speed=0.1,
-             turn_radius=0.5, full_turn_radius=0.35, scan_topic='/scan_filled')
+             turn_radius=0.5, full_turn_radius=0.35, scan_topic='/scan_filled',
+             filled=np.zeros((1500, BEAMS), dtype=bool))
     out = str(tmp_path / 'model.npz')
     assert main([data, '-o', out, '--epochs', '80']) == 0
     model, meta = MLP.load(out)
@@ -237,11 +281,13 @@ def test_train_command_end_to_end(tmp_path, capsys):
     driving = (meta['speed'], meta['turn_radius'], meta['full_turn_radius'])
     assert driving == pytest.approx((0.1, 0.5, 0.35))
     assert meta['val_accuracy'] > 0.9 and meta['scan_topics'] == ['/scan_filled']
+    assert model.w[0].shape[0] == N_INPUTS and meta['unseen'] is True
     r = np.full((1, BEAMS), 2.5, dtype=np.float32)
     r[0, [beam_at(d) for d in range(30, 90)]] = 0.3
     assert model.predict(scan_features(r))[0] == RIGHT
     r = np.full((1, BEAMS), 2.5, dtype=np.float32)
     r[0, [beam_at(d) for d in range(-90, 20)]] = 0.25
     assert model.predict(scan_features(r))[0] == FULL_LEFT
-    assert 'validation' in capsys.readouterr().out
+    out_text = capsys.readouterr().out
+    assert 'validation' in out_text and 'validation, no memory' in out_text
     assert main([data, '-o', out, '--source', 'rule']) == 1    # nobody but Ray drove

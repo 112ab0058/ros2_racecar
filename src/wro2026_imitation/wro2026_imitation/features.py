@@ -6,6 +6,14 @@ Training and driving call the same code, so the network sees identical inputs.
 Only the front field of view is used (+-110 deg). The sectors masked for our own
 car (168-243 deg, wro2026_lidar_n10p) lie behind it, so they cannot leak into the
 input, and the vector stays exactly left-right symmetric, which mirroring needs.
+
+Two halves since 2026-11-29: the closest return per bin, then the share of beams in the
+bin without any return ("unseen"). Before, a beam without a return counted as far away,
+so a side the lidar cannot see looked exactly like open space: on 2026-11-28 the network
+went to full lock before it moved (both directions) because the island right beside the
+start had no points yet (black wall closer than ~0.47 m, scan memory still empty) and
+that looked like the island ending at a corner (LOGBOOK 11-28). Models trained before
+take the first half only (scan_features(..., unseen=False)).
 """
 from functools import lru_cache
 
@@ -14,6 +22,7 @@ import numpy as np
 HALF_FOV_DEG = 110.0
 BIN_DEG = 5.0
 N_BINS = int(round(2 * HALF_FOV_DEG / BIN_DEG))
+N_INPUTS = 2 * N_BINS   # closest return per bin + share of beams without a return
 MAX_RANGE = 3.0     # m; farther returns and beams without a return count as this
 
 LEFT, STRAIGHT, RIGHT = 0, 1, 2
@@ -50,19 +59,36 @@ def bin_beams(n_beams):
     return tuple(tuple(b) for b in bins)
 
 
-def scan_features(ranges):
+def scan_features(ranges, unseen=True):
     """
-    Return one row of N_BINS values in 0..1 for each scan (input: 1-D or 2-D).
+    Return one row of values in 0..1 for each scan (input: 1-D or 2-D).
 
-    A value is the closest obstacle in that bin divided by MAX_RANGE; a beam
-    without a return (inf) counts as far away.
+    First N_BINS values: the closest obstacle in that bin divided by MAX_RANGE; a beam
+    without a return (inf) counts as far away. With unseen (default), N_BINS more: the
+    share of the bin's beams without a return, so "nothing seen" differs from "open".
+    unseen=False gives the N_BINS inputs of models trained before 2026-11-29.
     """
-    r = np.atleast_2d(np.asarray(ranges, dtype=np.float32))
-    r = np.where(np.isfinite(r), r, MAX_RANGE)
+    raw = np.atleast_2d(np.asarray(ranges, dtype=np.float32))
+    seen = np.isfinite(raw)
+    r = np.where(seen, raw, MAX_RANGE)
     r = np.clip(r, 0.0, MAX_RANGE) / MAX_RANGE
-    return np.stack([r[:, list(beams)].min(axis=1) for beams in bin_beams(r.shape[1])], axis=1)
+    bins = bin_beams(r.shape[1])
+    x = np.stack([r[:, list(beams)].min(axis=1) for beams in bins], axis=1)
+    if not unseen:
+        return x
+    u = np.stack([1.0 - seen[:, list(beams)].mean(axis=1) for beams in bins], axis=1)
+    return np.concatenate([x, u.astype(x.dtype)], axis=1)
 
 
 def mirror(x, y):
-    """Return left-right mirrored copies: reversed inputs, left and right labels swapped."""
-    return x[:, ::-1], SWAP[np.asarray(y)]
+    """
+    Return left-right mirrored copies: reversed inputs, left and right labels swapped.
+
+    With both halves (N_INPUTS columns) each half is reversed on its own.
+    """
+    x = np.atleast_2d(x)
+    if x.shape[1] == N_INPUTS:
+        m = np.concatenate([x[:, :N_BINS][:, ::-1], x[:, N_BINS:][:, ::-1]], axis=1)
+    else:
+        m = x[:, ::-1]
+    return m, SWAP[np.asarray(y)]

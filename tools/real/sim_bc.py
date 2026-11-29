@@ -6,7 +6,8 @@ Teacher = the corner rule (corner.py, timing predict) on the measured car (0.403
 memory: exactly the field setup of orin_auto.sh. While the teacher drives a straight,
 now and then a random left / right nudge of 0.3-0.6 s is executed instead and the
 teacher's answer is recorded (so the data also shows how to get back to the centre).
-Student = MLP 44-32-16-5 on scan_features of the filled scan, Driver like bc_node.
+Student = MLP 88-32-16-5 on scan_features of the filled scan (closest return and unseen
+share per 5 deg bin, 2026-11-29; 44 inputs before), Driver like bc_node.
 Test = new start poses, both directions, 3 laps, no nudges.
 
     python tools/real/sim_bc.py [out.json]       (about 70 min on Ray's laptop)
@@ -30,11 +31,11 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src
 sys.path[:0] = [os.path.join(ROOT, 'wro2026_imitation'), os.path.join(ROOT, 'wro2026_lidar_n10p')]
 
 from wro2026_imitation.corner import CornerPolicy, FOLLOW  # noqa: E402
-from wro2026_imitation.features import LABELS, N_BINS, scan_features  # noqa: E402
+from wro2026_imitation.features import LABELS, N_BINS, N_INPUTS, scan_features  # noqa: E402
 from wro2026_imitation.field_sim import camera as camera_view, Car, Field, lidar  # noqa: E402
 from wro2026_imitation.model import balanced_accuracy, confusion, MLP, train  # noqa: E402
 from wro2026_imitation.policy import Driver, model_policy, STOP  # noqa: E402
-from wro2026_imitation.train import class_weights, mirrored  # noqa: E402
+from wro2026_imitation.train import class_weights, memory_dropped, mirrored  # noqa: E402
 from wro2026_lidar_n10p.scan_memory import ScanMemory  # noqa: E402
 
 INC = 2.0 * math.pi / 480
@@ -70,7 +71,7 @@ def run(direction, policy, laps, start, lat, head, seed, record=False, nudge=0.0
             if decision == STOP:
                 return False, reason, abs(turned) / (2 * math.pi), clear, xs, ys
             if record:
-                xs.append(scan_features(r)[0])
+                xs.append((np.asarray(r, np.float32), np.asarray(remembered, bool)))
                 ys.append(decision)
                 if nudge_left == 0 and getattr(policy, 'state', None) == FOLLOW \
                         and rng.random() < nudge:
@@ -106,20 +107,29 @@ def collect(nudge, directions=('ccw', 'cw')):
                                            seed=k, record=True, nudge=nudge)
         if not ok:          # as bc_extract: drop the last 1.5 s before the failure
             xs, ys = xs[:-15], ys[:-15]
-        runs.append((k, d, ok, why, np.array(xs).reshape(-1, N_BINS), np.array(ys, int)))
+        rr = np.array([a for a, _ in xs], np.float32).reshape(-1, 480)
+        mm = np.array([b for _, b in xs], bool).reshape(-1, 480)
+        runs.append((k, d, ok, why, rr, np.array(ys, int), mm))
     return runs
 
 
-def fit(runs, mirror, seed=0):
+def fit(runs, mirror, seed=0, unseen=True, dropout=0.0):
+    """Train a student; unseen: 88 inputs (else the 44 of before 2026-11-29); dropout: share."""
     tr = [r for i, r in enumerate(runs) if i % 5 != 4]
     va = [r for i, r in enumerate(runs) if i % 5 == 4]
-    x_tr = np.concatenate([r[4] for r in tr])
+    r_tr = np.concatenate([r[4] for r in tr])
+    m_tr = np.concatenate([r[6] for r in tr])
     y_tr = np.concatenate([r[5] for r in tr])
-    x_va = np.concatenate([r[4] for r in va])
+    x_tr = scan_features(r_tr, unseen=unseen)
+    if dropout > 0.0:
+        copies, rows = memory_dropped(r_tr, m_tr, np.random.default_rng(seed), dropout)
+        x_tr = np.concatenate([x_tr, scan_features(copies, unseen=unseen)])
+        y_tr = np.concatenate([y_tr, y_tr[rows]])
+    x_va = scan_features(np.concatenate([r[4] for r in va]), unseen=unseen)
     y_va = np.concatenate([r[5] for r in va])
     x_m, y_m = mirrored(x_tr, y_tr, mirror)
     x_tr, y_tr = np.concatenate([x_tr, x_m]), np.concatenate([y_tr, y_m])
-    model = MLP(N_BINS, hidden=(32, 16), n_out=len(LABELS), seed=seed)
+    model = MLP(N_INPUTS if unseen else N_BINS, hidden=(32, 16), n_out=len(LABELS), seed=seed)
     train(model, x_tr, y_tr, x_va, y_va, epochs=300, seed=seed,
           sample_weight=class_weights(y_tr), val_weight=class_weights(y_va))
     table = confusion(y_va, model.predict(x_va), n=len(LABELS))
@@ -137,16 +147,18 @@ def evaluate(make_policy, poses=TEST_POSES, laps=3):
 
 def summary(name, res):
     by = {d: [r for r in res if r['dir'] == d] for d in ('ccw', 'cw')}
-    text = '%-34s' % name + '  '.join(
-        '%s %2d/%2d (laps %.1f avg)' % (d, sum(r['ok'] for r in rs), len(rs),
-                                        np.mean([r['laps'] for r in rs]))
+    text = '%-40s' % name + '  '.join(
+        '%s %2d/%2d (laps %.1f avg, %d out in the first 0.2 lap)'
+        % (d, sum(r['ok'] for r in rs), len(rs), np.mean([r['laps'] for r in rs]),
+           sum(1 for r in rs if not r['ok'] and r['laps'] < 0.2))
         for d, rs in by.items())
     print(text, flush=True)
     return text
 
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 else 'sim_bc.json'
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    out = args[0] if args else 'sim_bc.json'
     t0 = time.time()
     report = {}
     teacher = evaluate(lambda d: CornerPolicy(d, timing='predict'))
@@ -161,20 +173,28 @@ def main():
         flush=True)
     report['data'] = {'runs': len(runs), 'ok': int(sum(r[2] for r in runs)), 'samples': n,
                       'counts': counts.tolist()}
-    for mirror in ('turns', 'all', 'none'):
-        model, acc, bal, table = fit(runs, mirror)
+    # 2026-11-29: the inputs before (44, "no return" = far) and after (88 with the unseen
+    # share), and memory dropout (train.py); no mirroring (11-25 result below)
+    for key, unseen, dropout in (('old44', False, 0.0), ('new88', True, 0.0),
+                                 ('new88_dropout', True, 0.5)):
+        model, acc, bal, table = fit(runs, 'none', unseen=unseen, dropout=dropout)
         res = evaluate(lambda d, m=model: model_policy(m))
-        name = 'network, mirror %s (val %.0f%%/%.0f%%)' % (mirror, 100 * acc, 100 * bal)
-        report['mirror_' + mirror] = {'text': summary(name, res), 'val_acc': acc,
-                                      'val_bal': bal, 'table': table.tolist(), 'runs': res}
-        model.save(out.replace('.json', '_%s.npz' % mirror), labels=list(LABELS))
-    # only counter-clockwise demonstrations: does mirroring give the clockwise laps?
-    ccw = [r for r in runs if r[1] == 'ccw']
-    for mirror in ('turns', 'all'):
-        model, acc, bal, _ = fit(ccw, mirror)
-        res = evaluate(lambda d, m=model: model_policy(m))
-        name = 'ccw data only, mirror %s' % mirror
-        report['ccw_only_' + mirror] = {'text': summary(name, res), 'runs': res}
+        name = '%s (val %.0f%%/%.0f%%)' % (key, 100 * acc, 100 * bal)
+        report[key] = {'text': summary(name, res), 'val_acc': acc, 'val_bal': bal,
+                       'table': table.tolist(), 'runs': res}
+        model.save(out.replace('.json', '_%s.npz' % key), labels=list(LABELS))
+    if '--mirror-study' in sys.argv:        # the 2026-11-25 study (results in the docstring)
+        for mirror in ('turns', 'all'):
+            model, acc, bal, table = fit(runs, mirror, unseen=False)
+            res = evaluate(lambda d, m=model: model_policy(m))
+            report['mirror_' + mirror] = {'text': summary('mirror ' + mirror, res),
+                                          'runs': res}
+        ccw = [r for r in runs if r[1] == 'ccw']
+        for mirror in ('turns', 'all'):
+            model, acc, bal, _ = fit(ccw, mirror, unseen=False)
+            res = evaluate(lambda d, m=model: model_policy(m))
+            report['ccw_only_' + mirror] = {
+                'text': summary('ccw data only, mirror %s' % mirror, res), 'runs': res}
     report['seconds'] = round(time.time() - t0)
     with open(out, 'w') as f:
         json.dump(report, f, indent=1)

@@ -37,7 +37,7 @@ import numpy as np
 
 from .corner import DRIVEN, FULL_LEFT, FULL_RIGHT
 from .features import (BIN_DEG, HALF_FOV_DEG, LABELS, LABELS_3, LEFT, MAX_RANGE, N_BINS,
-                       RIGHT, scan_features, STRAIGHT)
+                       N_INPUTS, RIGHT, scan_features, STRAIGHT)
 from .turn_predict import LASER_X, TurnPredictor
 
 # Car outline seen from the lidar (m). R550_HARDWARE.md: rear axle to the front 0.24 m,
@@ -187,10 +187,17 @@ def center_policy(front_dist=0.5, side_margin=0.05):
 
 
 def model_policy(model):
-    """Return decide(features) -> (label, probabilities) for a trained network."""
+    """
+    Return decide(features) -> (label, probabilities) for a trained network.
+
+    decide.unseen tells the Driver which inputs the network takes: True for networks
+    trained with the unseen half (N_INPUTS, 2026-11-29 on), False for older ones (N_BINS).
+    """
     def decide(x):
         p = model.predict_proba(x)[0]
         return int(p.argmax()), p
+    w = getattr(model, 'w', None)
+    decide.unseen = w is not None and w[0].shape[0] == N_INPUTS
     return decide
 
 
@@ -206,7 +213,7 @@ def check_model(model, meta):
     labels = meta.get('labels')
     if labels not in (list(LABELS), list(LABELS_3)):
         wrong.append('labels')
-    elif model.w[0].shape[0] != N_BINS or model.w[-1].shape[1] != len(labels):
+    elif model.w[0].shape[0] not in (N_BINS, N_INPUTS) or model.w[-1].shape[1] != len(labels):
         wrong.append('layer sizes')
     if wrong:
         raise ValueError('model does not match features.py (%s); train it again with bc_train'
@@ -362,7 +369,8 @@ class Driver:
         if getattr(self.decide, 'takes_ranges', False):
             self.label, self.probs = self.decide(r, angle_min, angle_increment)
         else:
-            self.label, self.probs = self.decide(scan_features(r))
+            self.label, self.probs = self.decide(
+                scan_features(r, unseen=getattr(self.decide, 'unseen', False)))
         self._sent(self.label)
 
     def reset(self, t):

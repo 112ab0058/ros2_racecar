@@ -11,6 +11,14 @@ teach one side the other side's timing. 2-D sim
 (tools/real/sim_bc.py, 2026-11-25, corner rule as teacher, 24 new start poses, 3 laps):
 none ccw 8/12 cw 12/12, turns (left / straight / right only) 3/12 and 11/12, all 0/12 and
 11/12. Default 'none': record both directions instead.
+
+Memory dropout (--memory-dropout, 2026-11-29): for that share of the training scans a
+copy is added with the points the scan memory or the camera filled in (dataset 'filled')
+removed again, all of them or one side's, with the same label (what the rule did knowing
+the walls). Right after the start the memory is empty and the black island beside the
+car is not seen at all; on 2026-11-28 the network took that for a corner and went to
+full lock before moving. Together with the unseen inputs (features.py) it learns that
+not seeing a wall is not the same as open space.
 """
 import argparse
 import os
@@ -22,20 +30,48 @@ import numpy as np
 from .dataset import block_split
 from .extract import HAND, RULE
 from .features import (BIN_DEG, FULL_LEFT, FULL_RIGHT, HALF_FOV_DEG, LABELS, MAX_RANGE, mirror,
-                       N_BINS, scan_features)
+                       N_INPUTS, scan_features)
 from .model import balanced_accuracy, confusion, MLP, train
 
 N_CLASSES = len(LABELS)
 
 
-def load(paths, source='all'):
+def memory_dropped(ranges, filled, rng, share):
     """
-    Return (inputs, labels, train mask, validation mask, driving, scan topics).
+    Return (copies of a share of the scans with filled beams removed again, which rows).
+
+    Each copy loses all its filled beams (memory or camera) or only those on one side (left
+    = 0-180 deg, right = 180-360 deg, as /scan), picked at random; those beams become inf
+    (no return), as right after the start.
+    """
+    rows = np.nonzero(rng.random(len(ranges)) < share)[0]
+    out = np.array(ranges[rows], dtype=np.float32, copy=True)
+    n = out.shape[1]
+    left = (np.arange(n) * 360.0 / n) < 180.0
+    for i, row in enumerate(rows):
+        gone = np.asarray(filled[row], dtype=bool).copy()
+        side = rng.integers(0, 3)               # 0 both sides, 1 left only, 2 right only
+        if side == 1:
+            gone &= left
+        elif side == 2:
+            gone &= ~left
+        out[i, gone] = np.inf
+    return out, rows
+
+
+def load(paths, source='all', dropout=0.0, seed=0):
+    """
+    Return (inputs, labels, train mask, validation mask, driving, scan topics, val_dropped).
 
     driving has one row (speed, turn radius, full-lock radius) per recording; nan where
     not stored. source: 'all', 'hand' (Ray drove) or 'rule' (the corner rule drove).
+    dropout: memory dropout share (module docstring); the copies are training rows.
+    val_dropped: (inputs, labels) of the validation scans with all filled beams removed,
+    to report how the network does with an empty memory (None without 'filled').
     """
+    rng = np.random.default_rng(seed)
     xs, ys, tr, va, driving, topics = [], [], [], [], [], set()
+    vx, vy = [], []
     for path in paths:
         with np.load(path) as d:
             src = d['source'] if 'source' in d.files else np.full(len(d['label']), HAND)
@@ -44,17 +80,35 @@ def load(paths, source='all'):
             if not pick.any():
                 continue
             is_train, is_val = block_split(d['t'])
-            xs.append(scan_features(d['ranges'][pick]))
-            ys.append(d['label'][pick].astype(int))
+            ranges, label = d['ranges'][pick], d['label'][pick].astype(int)
+            xs.append(scan_features(ranges))
+            ys.append(label)
             tr.append(is_train[pick])
             va.append(is_val[pick])
+            if 'filled' in d.files:
+                filled = d['filled'][pick]
+                if dropout > 0.0:
+                    train_rows = np.nonzero(is_train[pick])[0]
+                    copies, rows = memory_dropped(ranges[train_rows], filled[train_rows], rng,
+                                                  dropout)
+                    if len(rows):
+                        xs.append(scan_features(copies))
+                        ys.append(label[train_rows][rows])
+                        tr.append(np.ones(len(rows), dtype=bool))
+                        va.append(np.zeros(len(rows), dtype=bool))
+                val_rows = np.nonzero(is_val[pick])[0]
+                empty = np.array(ranges[val_rows], dtype=np.float32, copy=True)
+                empty[filled[val_rows]] = np.inf
+                vx.append(scan_features(empty))
+                vy.append(label[val_rows])
             driving.append([float(d[k]) if k in d.files else np.nan
                             for k in ('speed', 'turn_radius', 'full_turn_radius')])
             topics.add(str(d['scan_topic']) if 'scan_topic' in d.files else '/scan')
     if not xs:
         return None
+    val_dropped = (np.concatenate(vx), np.concatenate(vy)) if vx else None
     return (np.concatenate(xs), np.concatenate(ys), np.concatenate(tr), np.concatenate(va),
-            np.array(driving), sorted(topics))
+            np.array(driving), sorted(topics), val_dropped)
 
 
 def recorded(values, name):
@@ -102,16 +156,19 @@ def main(argv=None):
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--source', choices=('all', 'hand', 'rule'), default='all',
                     help='whose driving to learn: Ray (hand), the corner rule, or both')
+    ap.add_argument('--memory-dropout', type=float, default=0.5,
+                    help='share of training scans copied with the filled (memory / camera) '
+                         'beams removed, as right after the start (0 = none)')
     ap.add_argument('--mirror', choices=('none', 'turns', 'all'), default='none',
                     help='mirrored copies: none (default; the car steers unlike both ways), '
                          'turns = left / straight / right only, all')
     args = ap.parse_args(argv)
 
-    loaded = load(args.datasets, args.source)
+    loaded = load(args.datasets, args.source, args.memory_dropout, args.seed)
     if loaded is None:
         print('no samples of source %s in these datasets' % args.source)
         return 1
-    x, y, is_train, is_val, driving, topics = loaded
+    x, y, is_train, is_val, driving, topics, val_dropped = loaded
     counts = np.bincount(y, minlength=N_CLASSES)
     print('samples: %d (%s) from %d recording(s): %s' % (
         len(y), args.source, len(driving), ', '.join(
@@ -132,11 +189,11 @@ def main(argv=None):
           % (is_train.sum(), len(y_m), args.mirror, is_val.sum()))
 
     hidden = tuple(int(v) for v in args.hidden.split(','))
-    model = MLP(N_BINS, hidden=hidden, n_out=N_CLASSES, seed=args.seed)
+    model = MLP(N_INPUTS, hidden=hidden, n_out=N_CLASSES, seed=args.seed)
     epoch, loss = train(model, x_tr, y_tr, x_val, y_val, epochs=args.epochs, seed=args.seed,
                         sample_weight=class_weights(y_tr), val_weight=class_weights(y_val))
     print('network %d-%s-%d, %d parameters; best epoch %d, validation loss %.3f'
-          % (N_BINS, '-'.join(str(h) for h in hidden), N_CLASSES, model.n_parameters(),
+          % (N_INPUTS, '-'.join(str(h) for h in hidden), N_CLASSES, model.n_parameters(),
              epoch, loss))
 
     seen = np.bincount(y_val, minlength=N_CLASSES)
@@ -144,6 +201,8 @@ def main(argv=None):
           % (100.0 * seen.max() / len(y_val), 100.0 / max(np.count_nonzero(seen), 1)))
     report('train', model, x_tr, y_tr)
     table = report('validation', model, x_val, y_val)
+    if val_dropped is not None and len(val_dropped[1]):
+        report('validation, no memory', model, *val_dropped)
     print('validation table (rows: what the driver did, columns: what the network chose)')
     print('%11s' % '' + ''.join('%11s' % name for name in LABELS))
     for name, row in zip(LABELS, table):
@@ -152,7 +211,8 @@ def main(argv=None):
     model.save(args.output, half_fov_deg=HALF_FOV_DEG, bin_deg=BIN_DEG, max_range=MAX_RANGE,
                labels=LABELS, hidden=hidden, speed=speed, turn_radius=radius,
                full_turn_radius=full, scan_topics=topics, source=args.source,
-               mirror=args.mirror, samples=int(len(y)),
+               mirror=args.mirror, samples=int(len(y)), unseen=True,
+               memory_dropout=float(args.memory_dropout),
                val_accuracy=float(table.trace() / max(table.sum(), 1)),
                val_balanced=float(balanced_accuracy(table)),
                trained=time.strftime('%Y-%m-%d %H:%M'),
