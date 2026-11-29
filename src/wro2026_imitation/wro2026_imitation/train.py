@@ -18,7 +18,9 @@ removed again, all of them or one side's, with the same label (what the rule did
 the walls). Right after the start the memory is empty and the black island beside the
 car is not seen at all; on 2026-11-28 the network took that for a corner and went to
 full lock before moving. Together with the unseen inputs (features.py) it learns that
-not seeing a wall is not the same as open space.
+not seeing a wall is not the same as open space. Default 0 since 2026-11-30: the 2-D
+sim (tools/real/sim_bc.py) drove worse with it (first ccw corner ~8 cm late), so the
+start is left to the rule instead (bc_node rule_start, option D).
 """
 import argparse
 import os
@@ -169,9 +171,10 @@ def main(argv=None):
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--source', choices=('all', 'hand', 'rule'), default='all',
                     help='whose driving to learn: Ray (hand), the corner rule, or both')
-    ap.add_argument('--memory-dropout', type=float, default=0.5,
+    ap.add_argument('--memory-dropout', type=float, default=0.0,
                     help='share of training scans copied with the filled (memory / camera) '
-                         'beams removed, as right after the start (0 = none)')
+                         'beams removed, as right after the start (default 0: in the 2-D '
+                         'sim it made the first ccw corner late, 2026-11-30)')
     ap.add_argument('--memory-dropout-where', choices=('all', 'sides'), default='all',
                     help='remove all filled beams, or only those beside the car')
     ap.add_argument('--mirror', choices=('none', 'turns', 'all'), default='none',

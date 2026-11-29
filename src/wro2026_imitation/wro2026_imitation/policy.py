@@ -103,7 +103,8 @@ CORNER_TEXT = {'follow': '保持中線', 'delay': '等著打滿', 'turn': '打�
                'settle': '轉完回正', 'done': '跑完了，停在起點',
                'blocked': '這個位置過不了彎，停：用按鍵倒車或把車放回走道中間',
                'rewait': '打滿太早會擦到島：先回正往前，空間夠再打滿',
-               'hold': '這個彎剩下的部分過不去，停：用按鍵開過去或倒車'}
+               'hold': '這個彎剩下的部分過不去，停：用按鍵開過去或倒車',
+               'network': '網路駕駛中（起跑和第一個彎由規則開）'}
 
 
 DIRECTION_TEXT = {'ccw': '彎道往左（逆時針）', 'cw': '彎道往右（順時針）',
@@ -145,8 +146,11 @@ def state_text(reason, driver, policy_state=None, corners=0, direction=None):
         return '太靠近，鎖住停車：%s｜%s' % (where, now)
     if reason != OK:
         return REASON_TEXT.get(reason, reason)
-    text = ('%s，過了 %d 個彎' % (CORNER_TEXT.get(policy_state, policy_state), corners)
-            if policy_state else '正常')
+    if policy_state == 'network':         # rule_start: the rule stopped counting corners
+        text = CORNER_TEXT['network']
+    else:
+        text = ('%s，過了 %d 個彎' % (CORNER_TEXT.get(policy_state, policy_state), corners)
+                if policy_state else '正常')
     if direction:
         text += '｜%s' % DIRECTION_TEXT.get(direction, direction)
     if driver.nearest:

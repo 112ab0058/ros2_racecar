@@ -21,6 +21,10 @@ by bc_train), so left / right drive the same curve the network learned from.
 policy corner (corner.py, Ray's corner technique) also uses full lock
 (full_turn_radius) and odometry (odom_topic, the EKF); without fresh odometry
 it stops. It needs the filled scan (scan_memory_node), so remap scan:=scan_filled.
+policy model with rule_start (default, 2026-11-30): the corner rule (direction, timing,
+corner_ahead, entry_offset, turn_deg) drives the start and the first corner, then the network
+(rule_start.py: at the start the island beside the car is not seen yet, and the network
+took that for a corner on the 11-28 field). It then needs odometry and the filled scan too.
 cmd_topic:=bc/cmd_vel publishes the commands there instead of cmd_vel: then only
 the phone page's 自動 hold button passes them on (web_teleop_node auto_topic).
 
@@ -58,12 +62,16 @@ from .features import LABELS
 from .model import MLP
 from .policy import (center_policy, check_model, Driver, model_policy, OK, state_text, STOP,
                      stop_kind)
+from .rule_start import RuleStart
 
 # name, default, description
 PARAMETERS = [
     ('policy', 'model', "'model' = network from bc_train, 'center' = keep-centred baseline, "
                         "'corner' = Ray's corner technique (corner.py)"),
     ('model', '', 'model file from bc_train (policy model); it also gives speed and radii'),
+    ('rule_start', True, 'model: the corner rule (direction, timing, ...) drives the start and '
+                         'the first corner, then the network (rule_start.py, 2026-11-30); '
+                         'needs odometry and the filled scan'),
     ('publish_cmd', False, 'false = only bc/decision, no /cmd_vel; true = drive'),
     ('speed', 0.0, 'm/s; 0 = speed of the recordings (model) or 0.1 (center)'),
     ('turn_radius', 0.0, 'm; 0 = radius of the recordings (model) or 0.5 (center)'),
@@ -126,6 +134,13 @@ class BcNode(Node):
                 p['model'], len(meta.get('labels', ())), meta.get('trained', '?'),
                 meta.get('source', 'hand'), meta.get('samples', '?'),
                 100.0 * meta.get('val_accuracy', float('nan')))
+            if p['rule_start']:
+                rule = CornerPolicy(p['direction'], corner_ahead=p['corner_ahead'],
+                                    turn_deg=p['turn_deg'], entry_offset=p['entry_offset'],
+                                    timing=p['timing'], speed=speed or 0.1)
+                decide = RuleStart(rule, decide)
+                about += ('; the corner rule (%s, timing %s) drives the start and the first '
+                          'corner' % (p['direction'], p['timing']))
         elif p['policy'] == 'center':
             decide = center_policy(p['front_dist'], p['side_margin'])
             speed, radius = speed or 0.1, radius or 0.5
@@ -214,7 +229,7 @@ class BcNode(Node):
                                    % (state, odo, self.policy.corners))
         self.events_seen = len(events)
         direction = ((self.policy.direction or 'auto')
-                     if isinstance(self.policy, CornerPolicy) else None)
+                     if hasattr(self.policy, 'direction') else None)
         policy_state = getattr(self.policy, 'state', None)
         text = state_text(reason, self.driver, policy_state,
                           getattr(self.policy, 'corners', 0), direction)

@@ -50,15 +50,33 @@ from wro2026_imitation.features import (FULL_LEFT, FULL_RIGHT, LABELS, N_BINS,  
 from wro2026_imitation.field_sim import camera as camera_view, Car, Field, lidar  # noqa: E402
 from wro2026_imitation.model import balanced_accuracy, confusion, MLP, train  # noqa: E402
 from wro2026_imitation.policy import Driver, model_policy, STOP  # noqa: E402
+from wro2026_imitation.rule_start import RuleStart  # noqa: E402  (option D, as bc_node)
 from wro2026_imitation.train import class_weights, memory_dropped, mirrored  # noqa: E402
 from wro2026_lidar_n10p.scan_memory import ScanMemory  # noqa: E402
 
 INC = 2.0 * math.pi / 480
 ISLAND = 0.80
+CORRIDOR = 0.40   # m; --corridor sets it in every process (2026-11-30: 0.5 / 0.6 tested)
+
+
+def lap_time():
+    """
+    Seconds allowed per lap: 1.5 x the corridor's centre line at 0.1 m/s, at least 50 s.
+
+    (Until 2026-11-30 a fixed 50 s, made for the 1.6 m field: with 0.6 m corridors the
+    rule itself ran out of time on 8 of 12 clockwise runs.)
+    """
+    return max(50.0, 1.5 * 4.0 * (ISLAND + CORRIDOR) / 0.1)
+
+
+def set_corridor(corridor):
+    """Use this corridor width for the field and the start poses (in this process)."""
+    global CORRIDOR
+    CORRIDOR = float(corridor)
 
 
 def start_pose(direction, start, lat, head):
-    y = -(0.8 + ISLAND / 2.0) / 2.0 + lat
+    y = -(ISLAND / 2.0 + CORRIDOR / 2.0) + lat       # the middle of the corridor
     if direction == 'ccw':
         return -ISLAND / 2.0 + start, y, math.radians(head)
     return ISLAND / 2.0 - start, y, math.pi - math.radians(head)
@@ -66,7 +84,7 @@ def start_pose(direction, start, lat, head):
 
 def run(direction, policy, laps, start, lat, head, seed, record=False, nudge=0.0):
     """Drive; return (ok, why, laps done, min clearance, X, Y)."""
-    field = Field(1.6, ISLAND)
+    field = Field(ISLAND + 2.0 * CORRIDOR, ISLAND)
     car = Car(*start_pose(direction, start, lat, head))
     driver = Driver(policy, 0.1, 0.5, stop_margin=0.02, full_turn_radius=0.35)
     mem = ScanMemory()
@@ -74,7 +92,7 @@ def run(direction, policy, laps, start, lat, head, seed, record=False, nudge=0.0
     dt, t, vx, wz, turned, last, clear = 0.02, 0.0, 0.0, 0.0, 0.0, car.yaw, 9.0
     xs, ys = [], []
     nudge_left, nudge_wz = 0, 0.0
-    while t < laps * 50.0:
+    while t < laps * lap_time():
         if int(round(t / dt)) % 5 == 0:
             driver.on_odom(t, car.x, car.y, car.yaw, vx, vx * car.curv)
             mem.on_odom(car.x, car.y, car.yaw)
@@ -115,7 +133,8 @@ TEST_POSES = [(d, s, la, h) for d in ('ccw', 'cw') for s in (0.1, 0.3, 0.45)
 
 def collect_one(job):
     """One teacher demonstration (TRAIN_POSES index k), for collect's process pool."""
-    k, nudge = job
+    k, nudge, corridor = job
+    set_corridor(corridor)
     d, s, la, h = TRAIN_POSES[k]
     ok, why, laps, clear, xs, ys = run(d, CornerPolicy(d, timing='predict'), 2, s, la, h,
                                        seed=k, record=True, nudge=nudge)
@@ -128,7 +147,7 @@ def collect_one(job):
 
 def collect(nudge, directions=('ccw', 'cw'), pool=None):
     """Teacher demonstrations: (k, direction, ok, why, ranges, labels, filled) per run."""
-    jobs = [(k, nudge) for k, p in enumerate(TRAIN_POSES) if p[0] in directions]
+    jobs = [(k, nudge, CORRIDOR) for k, p in enumerate(TRAIN_POSES) if p[0] in directions]
     return list(pool.map(collect_one, jobs)) if pool else [collect_one(j) for j in jobs]
 
 
@@ -159,38 +178,6 @@ def fit(runs, mirror, seed=0, unseen=True, dropout=0.0, where='all'):
           sample_weight=class_weights(y_tr), val_weight=class_weights(y_va))
     table = confusion(y_va, model.predict(x_va), n=len(LABELS))
     return model, float(table.trace() / table.sum()), float(balanced_accuracy(table)), table
-
-
-class RuleThenNetwork:
-    """
-    Option D (2026-11-29): the corner rule until the first corner is done, then the network.
-
-    The start view, with the island beside the car not seen yet, fooled the network on the
-    11-28 field.
-    """
-
-    takes_ranges = True
-
-    def __init__(self, direction, net):
-        """Start with the rule for this direction; net: a model_policy decide."""
-        self.rule = CornerPolicy(direction, timing='predict')
-        self.net = net
-        self.handed = False
-        self.state = FOLLOW
-
-    def on_odom(self, x, y, yaw, vx=None, wz=None):
-        """Pass the pose to the rule."""
-        self.rule.on_odom(x, y, yaw, vx, wz)
-
-    def __call__(self, ranges, angle_min, angle_increment):
-        """Decide from one filled scan (Driver's takes_ranges policy)."""
-        if self.handed:
-            return self.net(scan_features(ranges, unseen=self.net.unseen))
-        label, probs = self.rule(ranges, angle_min, angle_increment)
-        self.state = self.rule.state
-        if self.rule.corners >= 1 and self.rule.state == FOLLOW:
-            self.handed = True
-        return label, probs
 
 
 class RuleTurnsNetworkLane:
@@ -238,7 +225,8 @@ _RUNS = {}
 
 def variant_job(job):
     """Train one variant with one seed on the cached demonstrations and test it."""
-    cache, key, seed, out, hybrids = job
+    cache, key, seed, out, hybrids, corridor = job
+    set_corridor(corridor)
     if cache not in _RUNS:
         with open(cache, 'rb') as f:
             _RUNS[cache] = pickle.load(f)
@@ -247,9 +235,21 @@ def variant_job(job):
     model.save(out.replace('.json', '_%s_s%d.npz' % (key, seed)), labels=list(LABELS))
     out_runs = {'net': evaluate(lambda d, m=model: model_policy(m))}
     if hybrids:
-        out_runs['D'] = evaluate(lambda d, m=model: RuleThenNetwork(d, model_policy(m)))
+        out_runs['D'] = evaluate(lambda d, m=model: RuleStart(
+            CornerPolicy(d, timing='predict'), model_policy(m)))
         out_runs['H'] = evaluate(lambda d, m=model: RuleTurnsNetworkLane(d, model_policy(m)))
     return {'key': key, 'seed': seed, 'val_acc': acc, 'val_bal': bal, 'runs': out_runs}
+
+
+def teacher_one(job):
+    """Run the rule itself on one test pose (for the process pool)."""
+    k, corridor = job
+    set_corridor(corridor)
+    d, s, la, h = TEST_POSES[k]
+    ok, why, done, clear, _, _ = run(d, CornerPolicy(d, timing='predict'), 3, s, la, h,
+                                     seed=100 + k)
+    return {'dir': d, 'start': s, 'lat': la, 'head': h, 'ok': ok, 'why': why,
+            'laps': round(done, 2), 'clear': round(clear, 3)}
 
 
 def evaluate(make_policy, poses=TEST_POSES, laps=3):
@@ -283,18 +283,22 @@ def main():
     ap.add_argument('--seeds', default='0', help='comma list of training seeds')
     ap.add_argument('--no-teacher', action='store_true', help='skip testing the rule itself')
     ap.add_argument('--hybrids', action='store_true',
-                    help='also test each network as option D (rule until the first '
-                         'corner) and H (rule turns, network keeps the lane)')
+                    help='also test each network as option D (rule_start.RuleStart: the '
+                         'rule until the first corner) and H (rule turns, network keeps '
+                         'the lane)')
+    ap.add_argument('--corridor', type=float, default=0.40,
+                    help='corridor width (m); the island stays 0.80 m')
     ap.add_argument('--workers', type=int, default=0,
                     help='processes (default: CPU count - 1; each needs ~0.4 GB)')
     ap.add_argument('--mirror-study', action='store_true',
                     help='also the 2026-11-25 mirroring study (one seed, slow)')
     args = ap.parse_args()
-    out, t0, report = args.out, time.time(), {}
+    out, t0, report = args.out, time.time(), {'corridor': args.corridor}
+    set_corridor(args.corridor)
     cache = args.cache or out.replace('.json', '_demos.pkl')
     with multiprocessing.Pool(args.workers or max(1, (os.cpu_count() or 2) - 1)) as pool:
         if not args.no_teacher:
-            teacher = evaluate(lambda d: CornerPolicy(d, timing='predict'))
+            teacher = pool.map(teacher_one, [(k, CORRIDOR) for k in range(len(TEST_POSES))])
             report['teacher'] = {'text': summary('teacher (corner rule, predict)', teacher),
                                  'runs': teacher}
         if os.path.exists(cache):
@@ -315,7 +319,7 @@ def main():
                           'samples': n, 'counts': counts.tolist()}
         keys = [k for k in args.variants.split(',') if k]
         seeds = [int(v) for v in args.seeds.split(',') if v]
-        jobs = [(cache, k, sd, out, args.hybrids) for k in keys for sd in seeds]
+        jobs = [(cache, k, sd, out, args.hybrids, CORRIDOR) for k in keys for sd in seeds]
         results = pool.map(variant_job, jobs)
     for key in keys:
         rs = [r for r in results if r['key'] == key]

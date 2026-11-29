@@ -1,0 +1,89 @@
+"""Option D: the corner rule drives the start and the first corner, then the network."""
+import math
+
+import numpy as np
+from wro2026_imitation.corner import CornerPolicy, FULL_LEFT, STRAIGHT
+from wro2026_imitation.features import LEFT, N_INPUTS
+from wro2026_imitation.model import MLP
+from wro2026_imitation.policy import Driver, model_policy, OK, state_text
+from wro2026_imitation.rule_start import NETWORK, RuleStart
+
+BEAMS = 480
+INC = 2.0 * math.pi / BEAMS
+
+
+class ScriptedRule:
+    """A stand-in for CornerPolicy: follow, then one corner (turn, settle), then follow."""
+
+    def __init__(self):
+        self.corners, self.state, self.events = 0, 'follow', []
+        self.odo, self.direction, self.calls, self.resets = 0.0, 'ccw', 0, 0
+        self.script = ['follow'] * 3 + ['turn'] * 3 + ['settle'] * 2 + ['follow'] * 5
+
+    def on_odom(self, x, y, yaw, vx=None, wz=None):
+        self.odo = x
+
+    def planned_turn(self):
+        return 'the rule plan'
+
+    def reset(self):
+        self.resets += 1
+
+    def __call__(self, ranges, angle_min, angle_increment):
+        state = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        if state == 'turn' and self.state != 'turn':
+            self.corners += 1
+        self.state = state
+        return (FULL_LEFT if state == 'turn' else STRAIGHT), None
+
+
+def net_left(x):
+    return LEFT, np.array([1.0, 0, 0, 0, 0])
+
+
+def test_rule_until_the_first_corner_is_done_then_the_network():
+    rule = ScriptedRule()
+    d = RuleStart(rule, net_left)
+    r = np.full(BEAMS, 0.5, np.float32)
+    labels = [d(r, 0.0, INC)[0] for _ in range(12)]
+    # 3 follow + 3 turn + 2 settle from the rule; back in follow after the corner: handed over
+    assert labels[:8] == [STRAIGHT] * 3 + [FULL_LEFT] * 3 + [STRAIGHT] * 2
+    assert labels[8] == STRAIGHT              # the scan that ends the corner is still the rule's
+    assert labels[9:] == [LEFT] * 3           # then the network
+    assert d.handed and d.state == NETWORK and rule.calls == 9
+    assert rule.events[-1][1] == 'handed to the network'
+    assert d.direction == 'ccw' and d.corners == 1
+
+
+def test_reset_and_planned_turn_belong_to_the_rule_until_the_hand_over():
+    rule = ScriptedRule()
+    d = RuleStart(rule, net_left)
+    assert d.planned_turn() == 'the rule plan'
+    d.reset()
+    assert rule.resets == 1
+    d.handed = True
+    assert d.planned_turn() is None
+    d.reset()
+    assert rule.resets == 1                   # the network keeps driving after a 重置
+
+
+def test_phone_text_after_the_hand_over():
+    driver = Driver(net_left, 0.1, 0.5)
+    text = state_text(OK, driver, NETWORK, 1, 'ccw')
+    assert text.startswith('網路駕駛中') and '過了' not in text
+
+
+def test_with_the_real_rule_and_a_network_in_the_driver():
+    """The Driver takes it like the rule: ranges, odometry, the planned turn."""
+    net = model_policy(MLP(N_INPUTS, n_out=5, seed=1))
+    d = RuleStart(CornerPolicy('ccw', timing='predict'), net)
+    driver = Driver(d, 0.1, 0.5, full_turn_radius=0.35, predict=True)
+    assert driver.needs_odom
+    r = np.full(BEAMS, np.inf, np.float32)
+    left = [k for k in range(BEAMS) if 60.0 <= k * 0.75 <= 120.0]
+    r[left] = 0.25                            # the island beside the car, on the left
+    driver.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
+    driver.on_scan(0.0, r, 0.0, INC)
+    vx, wz, decision, reason = driver.command(0.05)
+    assert reason == OK and not d.handed      # the rule drives the start
