@@ -36,20 +36,32 @@ from .model import balanced_accuracy, confusion, MLP, train
 N_CLASSES = len(LABELS)
 
 
-def memory_dropped(ranges, filled, rng, share):
+SIDES_DEG = ((60.0, 120.0), (240.0, 300.0))    # beside the car, as /scan (0 = front, CCW)
+
+
+def memory_dropped(ranges, filled, rng, share, where='all'):
     """
     Return (copies of a share of the scans with filled beams removed again, which rows).
 
-    Each copy loses all its filled beams (memory or camera) or only those on one side (left
-    = 0-180 deg, right = 180-360 deg, as /scan), picked at random; those beams become inf
-    (no return), as right after the start.
+    Each copy loses its filled beams (memory or camera) on both sides or only on one side
+    (left = 0-180 deg, right = 180-360 deg, as /scan), picked at random; those beams become
+    inf (no return), as right after the start. where='sides': only the filled beams beside
+    the car (SIDES_DEG), the part the lidar cannot see at the start; the memory ahead, which
+    tells where the island ends, stays (2026-11-29: removing everything made the 2-D sim
+    student turn about 8 cm late at the first counter-clockwise corner).
     """
     rows = np.nonzero(rng.random(len(ranges)) < share)[0]
     out = np.array(ranges[rows], dtype=np.float32, copy=True)
     n = out.shape[1]
-    left = (np.arange(n) * 360.0 / n) < 180.0
+    deg = np.arange(n) * 360.0 / n
+    left = deg < 180.0
+    sides = np.zeros(n, dtype=bool)
+    for lo, hi in SIDES_DEG:
+        sides |= (deg >= lo) & (deg <= hi)
     for i, row in enumerate(rows):
         gone = np.asarray(filled[row], dtype=bool).copy()
+        if where == 'sides':
+            gone &= sides
         side = rng.integers(0, 3)               # 0 both sides, 1 left only, 2 right only
         if side == 1:
             gone &= left
@@ -59,13 +71,14 @@ def memory_dropped(ranges, filled, rng, share):
     return out, rows
 
 
-def load(paths, source='all', dropout=0.0, seed=0):
+def load(paths, source='all', dropout=0.0, seed=0, where='all'):
     """
     Return (inputs, labels, train mask, validation mask, driving, scan topics, val_dropped).
 
     driving has one row (speed, turn radius, full-lock radius) per recording; nan where
     not stored. source: 'all', 'hand' (Ray drove) or 'rule' (the corner rule drove).
-    dropout: memory dropout share (module docstring); the copies are training rows.
+    dropout: memory dropout share (module docstring); the copies are training rows;
+    where: 'all' filled beams or only 'sides' (memory_dropped).
     val_dropped: (inputs, labels) of the validation scans with all filled beams removed,
     to report how the network does with an empty memory (None without 'filled').
     """
@@ -90,7 +103,7 @@ def load(paths, source='all', dropout=0.0, seed=0):
                 if dropout > 0.0:
                     train_rows = np.nonzero(is_train[pick])[0]
                     copies, rows = memory_dropped(ranges[train_rows], filled[train_rows], rng,
-                                                  dropout)
+                                                  dropout, where)
                     if len(rows):
                         xs.append(scan_features(copies))
                         ys.append(label[train_rows][rows])
@@ -159,12 +172,15 @@ def main(argv=None):
     ap.add_argument('--memory-dropout', type=float, default=0.5,
                     help='share of training scans copied with the filled (memory / camera) '
                          'beams removed, as right after the start (0 = none)')
+    ap.add_argument('--memory-dropout-where', choices=('all', 'sides'), default='all',
+                    help='remove all filled beams, or only those beside the car')
     ap.add_argument('--mirror', choices=('none', 'turns', 'all'), default='none',
                     help='mirrored copies: none (default; the car steers unlike both ways), '
                          'turns = left / straight / right only, all')
     args = ap.parse_args(argv)
 
-    loaded = load(args.datasets, args.source, args.memory_dropout, args.seed)
+    loaded = load(args.datasets, args.source, args.memory_dropout, args.seed,
+                  args.memory_dropout_where)
     if loaded is None:
         print('no samples of source %s in these datasets' % args.source)
         return 1
@@ -213,6 +229,7 @@ def main(argv=None):
                full_turn_radius=full, scan_topics=topics, source=args.source,
                mirror=args.mirror, samples=int(len(y)), unseen=True,
                memory_dropout=float(args.memory_dropout),
+               memory_dropout_where=args.memory_dropout_where,
                val_accuracy=float(table.trace() / max(table.sum(), 1)),
                val_balanced=float(balanced_accuracy(table)),
                trained=time.strftime('%Y-%m-%d %H:%M'),

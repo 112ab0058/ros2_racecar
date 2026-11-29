@@ -105,6 +105,17 @@ def test_memory_dropout_removes_filled_beams_only():
     assert np.isfinite(ranges).all()                # the originals stay
 
 
+def test_memory_dropout_sides_keeps_the_memory_ahead():
+    rng = np.random.default_rng(2)
+    ranges = np.full((100, BEAMS), 0.3, dtype=np.float32)
+    filled = np.ones((100, BEAMS), dtype=bool)
+    out, rows = memory_dropped(ranges, filled, rng, 1.0, 'sides')
+    gone = ~np.isfinite(out)
+    assert len(rows) == 100
+    assert not gone[:, [beam_at(d) for d in (0, 30, 150, -30)]].any()    # ahead / behind stay
+    assert gone[:, beam_at(90)].any() and gone[:, beam_at(-90)].any()     # beside the car go
+
+
 def test_mirroring_leaves_out_full_lock_by_default():
     """The car turns 0.403 m left but 0.292 m right at full lock: no mirrored timing."""
     x = np.zeros((5, N_BINS))
