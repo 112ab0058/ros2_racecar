@@ -108,9 +108,13 @@ class WebTeleopNode(Node):
                                   self.reset_asked.set if self.reset_pub else None)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.create_timer(1.0 / p['rate'], self._tick)
+        # A given token is the launcher's fixed key (~/.r550_web/drive_token): never logged
+        # (2026-11-30: it sat in every web.log and ~/.ros/log file since 11-20). Only a
+        # one-time key made here is logged, the scripts need it; it dies with this node.
+        key = '<the token parameter>' if p['token'] else self.token
         self.get_logger().warn(
             'phone page: %s://<orin ip>:%d/?k=%s  speed %.2f (max %.2f) m/s, turn radius '
-            '%.2f m, hold timeout %.2f s' % (scheme, p['port'], self.token, p['speed'],
+            '%.2f m, hold timeout %.2f s' % (scheme, p['port'], key, p['speed'],
                                              self.teleop.max_speed, p['turn_radius'],
                                              p['hold_timeout']))
 

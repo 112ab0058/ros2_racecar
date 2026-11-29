@@ -6,10 +6,13 @@
 #
 # policy (2026-11-25): corner (default) = Ray's corner technique (corner.py); model = the
 # imitation network ~/r550_map/model.npz (orin_train.sh), or the path of another model file.
-# The network decides left / straight / right / full lock from /scan_filled by itself:
-# direction, timing, corner_ahead and laps are not used (no lap stop: the time limit ends
-# the run). The model file is copied into the result folder. All the safety rules below
-# stay the same (自動 hold button, too-close latch, limits).
+# The network decides left / straight / right / full lock from /scan_filled by itself
+# after the start: since 2026-11-30 (option D, bc_node rule_start, default on) the corner
+# rule drives the start and the first corner with direction, timing and corner_ahead
+# (the launcher's network button passes direction auto), then hands over to the network.
+# laps is not used (no lap stop: the time limit ends the run). The model file is copied
+# into the result folder. All the safety rules below stay the same (自動 hold button,
+# too-close latch, limits).
 #
 # laps: after this many laps (4 corners each) the car stops where it started (back on the
 # start straight, the start point at most 5 cm ahead) and stays stopped; 0 = no lap limit
@@ -63,7 +66,8 @@
 #         kill -TERM <script pid> (stops driving, saves the map, stops everything).
 # Result: ~/r550_map/<time>/ (bag/, map.*, launch.log, camera.log, memory.log, bc.log, web.log,
 #         net.log: the network addresses at the start and at every change)
-# DRIVE_TOKEN=<hex> (env) keeps the phone page's ?k= the same every run (orin_launcher.py);
+# DRIVE_TOKEN=<hex> (env) keeps the phone page's ?k= the same every run (orin_launcher.py;
+# never printed then, 2026-11-30);
 # unset = a new random one.
 set -o pipefail
 
@@ -232,14 +236,20 @@ setsid ros2 run wro2026_base_r550 web_teleop_node --ros-args \
     -p auto_topic:=bc/cmd_vel > "$OUT/web.log" 2>&1 < /dev/null &
 WEB_PID=$!
 for _ in $(seq 80); do grep -q "phone page" "$OUT/web.log" && break; sleep 0.25; done
-TOKEN=$(grep -o 'k=[0-9A-Za-z]*' "$OUT/web.log" | head -n 1)
-if [ -z "$TOKEN" ]; then
+if ! grep -q "phone page" "$OUT/web.log"; then
     echo "phone page did not start, see $OUT/web.log"
     exit 1
 fi
-for ip in $(hostname -I); do
-    case "$ip" in *:*) ;; *) echo "PHONE_URL https://$ip:8080/?$TOKEN" ;; esac
-done
+if [ -n "${DRIVE_TOKEN:-}" ]; then
+    # the launcher's fixed key is never printed (this output is launcher_<time>.out);
+    # the launcher page links the drive page (2026-11-30)
+    echo "PHONE_URL: the launcher page's drive link (key in ~/.r550_web/drive_token)"
+else
+    TOKEN=$(grep -o 'k=[0-9A-Za-z]*' "$OUT/web.log" | head -n 1)   # this run's one-time key
+    for ip in $(hostname -I); do
+        case "$ip" in *:*) ;; *) echo "PHONE_URL https://$ip:8080/?$TOKEN" ;; esac
+    done
+fi
 echo "READY: open the 自動 tab and HOLD the button to drive. Time limit $RUN_TIME s."
 
 END=$((SECONDS + RUN_TIME + 5))

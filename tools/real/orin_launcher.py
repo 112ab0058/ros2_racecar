@@ -23,13 +23,16 @@ remembers the last choice (localStorage); the first default is the tested pair, 
 
 Imitation learning (2026-11-25): a third switch 駕駛 picks 規則 (the corner technique, the
 default) or 網路 (the network ~/r550_map/model.npz drives: orin_auto.sh policy model; one
-start button, no direction or timing). The 訓練 button runs orin_train.sh (reads the
+start button, direction auto; since 2026-11-30 the corner rule drives the start and the
+first corner with the 打滿時機 choice, then the network). The 訓練 button runs orin_train.sh (reads the
 recorded runs, writes the model; no motors) while nothing else runs. Every run started
 here records the data the network learns from: drive with the drive page's keys
 (Ray's driving) or hold 自動 (the rule's driving).
 
 Both tokens are fixed (~/.r550_web/launcher_token, drive_token, made once), so the
 bookmarks keep working; the drive page link uses the host the launcher was opened with.
+They are never printed or logged (2026-11-30: the drive key sat in every run's logs since
+11-20); to change one, delete its file and restart the service (a new one is made).
 HTTPS with the Orin's own CA (web_cert.py), like the drive page, so a phone that trusts
 the CA trusts this page too; the certificate is made again when the Orin's addresses
 change (home WiFi, iPhone hotspot, NetBird).
@@ -102,9 +105,10 @@ def read_token(name):
     path = os.path.join(CERT_DIR, name)
     if not os.path.exists(path):
         os.makedirs(CERT_DIR, mode=0o700, exist_ok=True)
-        with open(path, 'w') as f:
-            f.write('r' + secrets.token_hex(4))
-        os.chmod(path, 0o600)
+        # 0600 before the key is written; 64 bits (before 2026-11-30: 32, files kept)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write('r' + secrets.token_hex(8))
     with open(path) as f:
         return f.read().strip()
 
@@ -509,7 +513,9 @@ load('pol', ['corner', 'model']); show();
 async function go(dir) {
   const secs = document.getElementById('secs').value, ahead = document.getElementById('ahead').value;
   const timing = mode.timing, laps = document.getElementById('laps').value, pol = mode.pol;
-  const what = pol == 'model' ? '網路駕駛 ' + secs + ' 秒，0.10 m/s，不數圈（時間到才停）' :
+  const what = pol == 'model' ? '網路駕駛 ' + secs + ' 秒，0.10 m/s，起跑和第一個彎由規則開（' +
+    (timing == 'predict' ? '預測式打滿' : '固定距離打滿 ' + ahead + ' m') +
+    '，自動判斷方向），之後網路，不數圈（時間到才停）' :
     DIR_NAMES[dir] + ' ' + secs + ' 秒，0.10 m/s，' +
     (timing == 'predict' ? '預測式打滿' : '固定距離打滿 ' + ahead + ' m') + '，' +
     (laps > 0 ? laps + ' 圈後停在起點' : '不限圈數');
@@ -663,7 +669,9 @@ def main():
                 print('certificate renewal failed:', e, flush=True)
     threading.Thread(target=renew, daemon=True).start()
     for a in addresses:
-        print('launcher page: https://%s:%d/?k=%s' % (a, PORT, app.token), flush=True)
+        # the key is not printed (this goes to the systemd journal)
+        print('launcher page: https://%s:%d/?k=<~/.r550_web/launcher_token>' % (a, PORT),
+              flush=True)
     server.serve_forever()
 
 
