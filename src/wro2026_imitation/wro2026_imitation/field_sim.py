@@ -1,11 +1,14 @@
 """
 2-D test field for the drive policies (pure numpy, no ROS, no Gazebo).
 
-A square loop, our car, a lidar with the black-wall blind spot; for tests and quick
+A loop of walls, our car, a lidar with the black-wall blind spot; for tests and quick
 checks, not physics.
 
 Field (2026-11-11 school field, docs FIELD_PLAN_160CM): outer walls 1.6 m square, island
 in the middle; corridor 0.39-0.43 m measured, so the default island is 0.80 m (0.40 m).
+Other fields (2026-11-30, FIELD_REVIEW 5.2, tools/real/sim_fields.py): wro_field (WRO
+2026 open challenge, 3 m, each corridor 1.0 or 0.6 m), rect_field, l_field, or any two
+polygons (Field(outer_pts=..., island_pts=...)); the start straight is the bottom one.
 Car (R550_HARDWARE.md): base_link = rear axle, front 0.24 m, rear 0.031 m, width 0.18 m,
 lidar 0.13 m ahead. Turning (2026-11-23, measured on the field bags): full lock
 (commanded 0.35 m) drives 0.403 m to the left and 0.292 m to the right, a commanded 0.5 m
@@ -32,16 +35,54 @@ CAMERA_NEAR = 0.26                      # >= 0.26 m from it (real calibration, 2
 def square(half):
     """Four wall segments of a square centred on the origin."""
     c = [(-half, -half), (half, -half), (half, half), (-half, half)]
-    return [(c[i], c[(i + 1) % 4]) for i in range(4)]
+    return polygon(c)
+
+
+def polygon(points):
+    """Return the wall segments round the corner points, in order, closed."""
+    return [(tuple(points[i]), tuple(points[(i + 1) % len(points)]))
+            for i in range(len(points))]
 
 
 class Field:
-    """Walls as segments ((x1, y1), (x2, y2))."""
+    """
+    Walls as segments ((x1, y1), (x2, y2)).
 
-    def __init__(self, outer=1.6, island=0.80):
-        """Outer and island sizes (m, inner faces of the walls)."""
-        self.walls = np.array(square(outer / 2.0) + square(island / 2.0), dtype=float)
+    outer_pts, island_pts: the corners of the outer wall's and the island's inner faces
+    (counter-clockwise). The start straight is the bottom one (y below the island).
+    """
+
+    def __init__(self, outer=1.6, island=0.80, outer_pts=None, island_pts=None):
+        """Build a square field (outer and island sizes, m), or any shape from two polygons."""
+        if outer_pts is None:
+            h, i = outer / 2.0, island / 2.0
+            outer_pts = [(-h, -h), (h, -h), (h, h), (-h, h)]
+            island_pts = [(-i, -i), (i, -i), (i, i), (-i, i)]
+        self.outer_pts = np.array(outer_pts, dtype=float)
+        self.island_pts = np.array(island_pts, dtype=float)
+        self.walls = np.array(polygon(outer_pts) + polygon(island_pts), dtype=float)
         self.outer, self.island = outer, island
+
+    def centre_line(self):
+        """Length of the loop half way between the walls (m): the mean of the perimeters."""
+        def perimeter(p):
+            return float(np.hypot(*(np.roll(p, -1, axis=0) - p).T).sum())
+        return (perimeter(self.outer_pts) + perimeter(self.island_pts)) / 2.0
+
+    def start_pose(self, direction, start, lat=0.0, head=0.0):
+        """
+        Rear-axle pose on the bottom straight: (x, y, yaw).
+
+        start m past the island's corner in the driving direction, lat m off the middle
+        of the corridor towards the island, head deg towards the island.
+        """
+        x0, x1 = self.island_pts[:, 0].min(), self.island_pts[:, 0].max()
+        ib = self.island_pts[:, 1].min()
+        ob = self.outer_pts[:, 1].min()
+        y = (ib + ob) / 2.0 + lat
+        if direction == 'ccw':
+            return x0 + start, y, math.radians(head)
+        return x1 - start, y, math.pi - math.radians(head)
 
     def raycast(self, ox, oy, angles):
         """Distance from (ox, oy) along each world angle to the nearest wall (inf: none)."""
@@ -70,6 +111,44 @@ class Field:
                     return -1.0
                 best = min(best, _seg_dist(a, b, p, q))
         return best
+
+
+def wro_field(corridors=(1.0, 1.0, 1.0, 1.0), outer=3.0):
+    """
+    Return the WRO 2026 open challenge track (rules 13.1, 13.16).
+
+    Outer walls 3 m square, the island from the four corridor widths (bottom, right, top,
+    left), each 1.0 or 0.6 m by coin toss, so the island is square or rectangular and off
+    centre.
+    """
+    h = outer / 2.0
+    bottom, right, top, left = corridors
+    return Field(outer, None, [(-h, -h), (h, -h), (h, h), (-h, h)],
+                 [(-h + left, -h + bottom), (h - right, -h + bottom), (h - right, h - top),
+                  (-h + left, h - top)])
+
+
+def rect_field(width, height, corridor):
+    """Return a rectangular loop: walls width x height (m) inside, one corridor width."""
+    w, h, c = width / 2.0, height / 2.0, corridor
+    return Field(None, None, [(-w, -h), (w, -h), (w, h), (-w, h)],
+                 [(-w + c, -h + c), (w - c, -h + c), (w - c, h - c), (-w + c, h - c)])
+
+
+def l_field(width, height, notch_w, notch_h, corridor):
+    """
+    Return an L-shaped loop.
+
+    The outer rectangle width x height with its top-right notch_w x notch_h cut away, the
+    island the same shape inset by corridor. Five corners turn the way of the loop, the one
+    at the notch turns the other way.
+    """
+    w, h, c = width / 2.0, height / 2.0, corridor
+    xn, yn = w - notch_w, h - notch_h
+    out = [(-w, -h), (w, -h), (w, yn), (xn, yn), (xn, h), (-w, h)]
+    isl = [(-w + c, -h + c), (w - c, -h + c), (w - c, yn - c), (xn - c, yn - c),
+           (xn - c, h - c), (-w + c, h - c)]
+    return Field(None, None, out, isl)
 
 
 def _cross(a, b, p, q):

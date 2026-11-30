@@ -207,9 +207,18 @@ class TurnPredictor:
         """
         return self._curves(sign, px, py, k0, k_cmd, waits, queued)[0]
 
-    def _curves(self, sign, px, py, k0, k_cmd, waits, queued=None, island=None, sweep=None):
+    def _curves(self, sign, px, py, k0, k_cmd, waits, queued=None, island=None, sweep=None,
+                corner=None):
         """
         Return the clearance and the side of the first contact, per wait.
+
+        corner (2026-11-30): the island's end (x, y, wall direction) in base_link, if the
+        corner rule knows it. A turn that ends (sweep done) before the rear axle is
+        HALF_WIDTH past that end along the wall has not gone round the corner: it counts as
+        touching the inner side (too early) by how much it is short. In a 1.0 m WRO
+        corridor nothing else stops an early lock: the clockwise turn (0.29 m) fitted in
+        the corridor before the island's end and left the car facing the island (2-D
+        field, 0 of 12 laps); waits beyond the 0.25 m looked at were never compared.
 
         Per wait: (clearance, first contact on the inner side?). The side is that of the
         point the outline touches first: with island (a mask like px: the points that are
@@ -226,6 +235,10 @@ class TurnPredictor:
         room = np.full(len(waits), np.inf)
         inner = np.zeros(len(waits), bool)
         if not keep.any():
+            for i, d in enumerate(waits if corner is not None else ()):
+                short = self._short_of(self.path(sign, k0, k_cmd, d, queued, sweep)[-1], corner)
+                if short < 0.0:
+                    room[i], inner[i] = short, True
             return room, inner
         isl = None if island is None else np.asarray(island, bool)[keep]
         qx, qy = px[keep][None, :], py[keep][None, :]
@@ -242,16 +255,30 @@ class TurnPredictor:
                 j = int(np.argmin(g[h]))
                 inner[i] = (isl[j] if isl is not None
                             else sign * w[h, j] > 0.0 and u[h, j] <= FRONT)
+            short = self._short_of(p[-1], corner)
+            if short < 0.0:                                     # not round the corner yet
+                room[i], inner[i] = min(room[i], short), True
         return room, inner
 
-    def ready(self, sign, px, py, k0=0.0, k_cmd=None, queued=None, island=None, sweep=None):
+    @staticmethod
+    def _short_of(pose, corner):
+        """How far the turn's last pose is past the island's end, less HALF_WIDTH (m)."""
+        if corner is None:
+            return np.inf
+        ex, ey, wyaw = corner
+        return ((pose[0] - ex) * math.cos(wyaw) + (pose[1] - ey) * math.sin(wyaw)
+                - HALF_WIDTH)
+
+    def ready(self, sign, px, py, k0=0.0, k_cmd=None, queued=None, island=None, sweep=None,
+              corner=None):
         """
         Decide whether to lock now.
 
         (lock now?, clearance now, best clearance of a later lock, its wait in m).
         k0, k_cmd, queued: the steering now, see path. island: which points are the
         island (see _curves), if known. sweep: the turn's heading change (rad; default
-        sweep_deg), less for the rest of a turn in progress.
+        sweep_deg), less for the rest of a turn in progress. corner: the island's end, if
+        known: a turn that ends before it is too early (see _curves).
 
         If full lock now would touch something: the inner side first (the island) means
         too early, wait; the outer side or the bumper first (the wall ahead) means too
@@ -263,7 +290,7 @@ class TurnPredictor:
         inner wall, or prefers driving straight into the wall ahead.)
         """
         room0, inner0 = self._curves(sign, px, py, k0, k_cmd, self.waits[:1], queued, island,
-                                     sweep)
+                                     sweep, corner)
         if not np.isfinite(room0[0]):
             return False, float(room0[0]), float(room0[0]), 0.0
         if room0[0] < 0.0:
@@ -274,11 +301,11 @@ class TurnPredictor:
         room = np.full(n, -np.inf)
         room[0] = room0[0]
         room[first] = self._curves(sign, px, py, k0, k_cmd, self.waits[first], queued,
-                                   sweep=sweep)[0]
+                                   sweep=sweep, corner=corner)[0]
         if not room[first].max() > room[0] + 1e-4:
             rest = [i for i in range(2, n) if i not in first]
             room[rest] = self._curves(sign, px, py, k0, k_cmd, self.waits[rest], queued,
-                                      sweep=sweep)[0]
+                                      sweep=sweep, corner=corner)[0]
         best = int(np.argmax(room[1:])) + 1
         now_ok = bool(room[0] >= room[best] - 1e-4)
         return now_ok, float(room[0]), float(room[best]), float(self.waits[best])

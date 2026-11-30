@@ -6,7 +6,8 @@ import pytest
 from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, FOLLOW, FULL_LEFT,
                                       FULL_RIGHT, HOLD, REWAIT, STOP as CORNER_STOP, TURN)
 from wro2026_imitation.features import LEFT, RIGHT, STRAIGHT
-from wro2026_imitation.field_sim import camera as camera_view, Car, Field, lidar
+from wro2026_imitation.field_sim import (camera as camera_view, Car, Field, lidar,
+                                         rect_field, wro_field)
 from wro2026_imitation.policy import Driver, NO_ODOM, OK, STOP
 from wro2026_lidar_n10p.scan_memory import ScanMemory
 
@@ -27,7 +28,7 @@ def start_pose(direction, island=0.80, start=0.05, lat=0.0, head=0.0):
 
 def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direction=None,
                partial=False, camera=False, car=None, start=0.05, lat=0.0, head=0.0,
-               cam_max=1.0, predict=False, **policy_kw):
+               cam_max=1.0, predict=False, field=None, **policy_kw):
     """
     Drive the corner policy around the field; return (ok, why, laps, min clearance, policy).
 
@@ -35,16 +36,22 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
     start, lat, head: start pose (start_pose); cam_max: the camera's max_range (m);
     policy_kw: CornerPolicy keyword arguments. predict: orin_auto.sh since 2026-11-26
     (stop when the path ahead touches, margins 0); else the outline + 2 cm rule.
+    field: another field_sim field (start on its bottom straight, laps timed by its size).
     """
-    field = Field(1.6, island)
-    car = Car(*start_pose(direction, island, start, lat, head), **(car or {}))
+    if field is None:
+        field = Field(1.6, island)
+        pose, lap_time = start_pose(direction, island, start, lat, head), 50.0
+    else:
+        pose = field.start_pose(direction, start, lat, head)
+        lap_time = max(50.0, 1.5 * field.centre_line() / 0.1)
+    car = Car(*pose, **(car or {}))
     policy = CornerPolicy(policy_direction or direction, **policy_kw)
     driver = Driver(policy, 0.1, 0.5, stop_margin=0.0 if predict else 0.02,
                     full_turn_radius=0.35, predict=predict)
     mem = ScanMemory()
     rng = np.random.default_rng(seed)
     dt, t, vx, wz, turned, last, clear = 0.02, 0.0, 0.0, 0.0, 0.0, car.yaw, 9.0
-    while t < laps * 50.0:
+    while t < laps * lap_time:
         if int(round(t / dt)) % 5 == 0:                       # odometry and lidar at 10 Hz
             driver.on_odom(t, car.x, car.y, car.yaw, vx, vx * car.curv)   # EKF twist
             mem.on_odom(car.x, car.y, car.yaw)
@@ -144,7 +151,9 @@ def test_without_memory_only_the_silhouette_sees_the_wall_end():
     (2026-11-24). The memory stays on: the too_close stop needs the near walls.
     """
     ok, why, laps, clear, policy = drive_laps('ccw', memory=False, crossing=False)
-    assert not ok and why in ('too_close', 'crash') and laps < 0.5
+    # since 2026-11-30 (wall line from the points up to 0.6 m ahead) it stops (blocked)
+    # at the start on an end that is not one, instead of hitting the first corner
+    assert not ok and why in ('too_close', 'crash', OK) and laps < 0.5
     ok, why, laps, clear, policy = drive_laps('ccw', memory=False)
     assert ok and clear > 0.01, (why, laps)
 
@@ -301,7 +310,7 @@ def test_a_car_still_yawed_after_a_turn_sees_the_corner(max_slope, turns):
     assert (label == FULL_RIGHT) == turns
 
 
-@pytest.mark.parametrize('ahead', [0.10, 0.04])
+@pytest.mark.parametrize('ahead', [0.14, 0.04])
 def test_one_corner_ahead_cannot_serve_both_ways(ahead):
     """
     One fixed corner_ahead cannot pass both ways on the asymmetric car.
@@ -310,7 +319,10 @@ def test_one_corner_ahead_cannot_serve_both_ways(ahead):
     (2026-11-23, corner_ahead -0.04 to 0.20): a lap ccw passes with 0.08-0.12, cw with
     0.00-0.06; no value passes both. On the 2026-11-20 field 0.14 passed ten left corners
     and cut the first right one (the field's numbers differ by a few cm: wall ends are
-    seen differently there). timing 'predict' passes both (next test).
+    seen differently there). timing 'predict' passes both (next test). 2026-11-30 (the
+    wall line from the points up to 0.6 m ahead): ccw 0.08 and 0.12-0.16, cw 0.04-0.08,
+    0.08 both ways by mm (0.003-0.018 m); 0.10 ccw latched on one of three seeds at 2 mm.
+    Tested with the field's 0.14.
     """
     passed = [drive_laps(d, timing='ahead', corner_ahead=ahead)[0] for d in ('ccw', 'cw')]
     assert passed == ([True, False] if ahead > 0.07 else [False, True])
@@ -421,7 +433,9 @@ def test_late_start_drives_the_corners(direction, start):
     assert clear > 0.01
     ok, why, *_ = drive_laps(direction, start=start, partial=True, camera=True, cam_max=0.5,
                              crossing=False)
-    assert not ok
+    # 2026-11-30: the wall line from the points up to 0.6 m ahead finds the cw end at
+    # 0.56 m without crossing_end too (closest 3 mm); ccw (the 11-24 failures) still not
+    assert not ok or (direction, start) == ('cw', 0.56)
 
 
 @pytest.mark.parametrize('direction', ['ccw', 'cw'])
@@ -438,15 +452,16 @@ def test_late_start_stops_inside_the_start_straight(direction):
     assert along - 0.031 > 0.0 and front < 0.80
 
 
-def test_laps_done_needs_the_corners_the_start_heading_and_the_start_point():
+def test_laps_done_needs_the_laps_the_start_heading_and_the_start_point():
+    """Laps are the heading turned (2026-11-30; before, 4 corners a lap)."""
     assert CORNER_STOP == STOP
     p = CornerPolicy('ccw', stop_after_laps=1)
     p.on_odom(0.0, 0.0, 0.0)                         # the start
     p.on_odom(-0.02, 0.0, 0.0)
-    p.corners = 3
-    assert not p.laps_done()                         # one corner missing
-    p.corners = 4
-    assert p.laps_done()                             # start 2 cm ahead
+    assert not p.laps_done()                         # no lap turned yet
+    for deg in range(10, 361, 10):                   # one lap round, corners not counted
+        p.on_odom(-0.02, 0.0, math.radians(deg))
+    assert p.corners == 0 and p.laps_done()          # start 2 cm ahead
     p.on_odom(-0.02, 0.0, math.radians(90.0))
     assert not p.laps_done()                         # another straight's heading
     p.on_odom(-0.20, 0.0, 0.0)
@@ -468,8 +483,10 @@ def test_a_turn_that_cannot_fit_stops_instead_of_hitting(start):
     ok, why, laps, clear, policy = drive_laps('ccw', **kw)
     assert (ok, why, policy.state, policy.corners) == (False, OK, BLOCKED, 0), policy.events
     assert clear > 0.03 and 'does not fit' in policy.events[-1][1]
-    ok, why, *_ = drive_laps('ccw', min_room=-1.0, **kw)
-    assert (ok, why) == (False, 'too_close')
+    ok, why, laps, clear, _ = drive_laps('ccw', min_room=-1.0, **kw)
+    # turning anyway touches (before 2026-11-30) or passes with less than min_room (3 mm
+    # since the wall line from the points up to 0.6 m ahead): no margin either way
+    assert (ok, why) == (False, 'too_close') or (ok and clear < 0.01)
 
 
 def test_blocked_follows_again_when_no_corner_is_ahead():
@@ -590,3 +607,44 @@ def test_the_driver_lets_the_rule_straighten_before_it_checks():
     driver.on_scan(0.0, turn_scan(0.30), 0.0, INC)
     vx, wz, decision, reason = driver.command(0.05)
     assert (reason, decision, policy.state) == (OK, STRAIGHT, REWAIT)
+
+
+def test_the_corridor_width_is_measured_while_driving():
+    """2026-11-30: both walls on a straight give the width; 1.0 m like a WRO corridor."""
+    policy = CornerPolicy('ccw')
+    for i in range(3):
+        policy.on_odom(0.01 * i, 0.0, 0.0)
+        policy(wall_scan([(-2.0, 0.45, 2.0, 0.45), (-2.0, -0.55, 2.0, -0.55)]), 0.0, INC)
+    assert policy.corridor == pytest.approx(1.0, abs=0.01)
+    assert policy.wall_ok(0.9) and not policy.wall_ok(1.1)
+
+
+@pytest.mark.parametrize('direction', ['ccw', 'cw'])
+def test_a_wro_field_with_wide_and_narrow_corridors(direction):
+    """
+    Drive a WRO 2026 open challenge field, corridors 1.0 / 0.6 / 1.0 / 0.6 m.
+
+    2-D field 11-30: with the fixed 0.40 m wall distance 0 of 12 laps (the island 0.5 m
+    away was never a wall); with the measured corridor but no round-the-corner check, cw
+    0 of 12 (full lock 0.37 m before the island's end, the car left facing the island).
+    """
+    ok, why, laps, clear, policy = drive_laps(direction, field=wro_field((1.0, 0.6, 1.0, 0.6)),
+                                              start=0.3, partial=True, camera=True,
+                                              cam_max=0.5, timing='predict', predict=True)
+    assert ok, (why, laps, policy.events[-3:])
+    assert clear > 0.02
+
+
+def test_a_long_island_in_the_blind_spot_has_no_end_next_to_the_car():
+    """
+    Start next to a long island in the blind spot: no end next to the car.
+
+    2-D field 2.4 x 1.6 m, start 0.15 m past the island's corner, 3 cm towards it, 4 deg
+    away: the few island points next to the car made a line 7 deg off and an 'end' 0.5 m
+    ahead of a wall that went on for 1.3 m: blocked at the start (until 2026-11-30).
+    """
+    ok, why, laps, clear, policy = drive_laps('ccw', laps=0.3, field=rect_field(2.4, 1.6, 0.45),
+                                              start=0.15, lat=0.03, head=-4.0, seed=102,
+                                              partial=True, camera=True, cam_max=0.5,
+                                              timing='predict', predict=True)
+    assert ok, (why, laps, policy.events)

@@ -165,7 +165,7 @@ class CornerPolicy:
                  turn_delay=0.0, turn_deg=80.0, settle_dist=0.3, lookahead=0.3,
                  deadband_deg=4.0, fit_window=(-0.25, 0.30), max_side=0.6, gap=0.06,
                  entry_offset=0.05, entry_dist=0.6, confirm_scans=3, off_line=0.10,
-                 fit_min_span=0.10, fit_max_slope_deg=40.0, wall_dist=(0.12, 0.40),
+                 fit_min_span=0.10, fit_max_slope_deg=40.0, wall_dist=(0.12, None),
                  timing='predict', driven=None, speed=0.1, steer_dead=0.27, steer_rate=13.0,
                  stop_after_laps=0, finish_ahead=0.05, crossing=True, cross_back=0.9,
                  min_room=0.01, rewait_max=0.25):
@@ -198,6 +198,10 @@ class CornerPolicy:
         fit_min_span, fit_max_slope_deg, wall_dist: a fitted inner wall counts only if its
         points spread over fit_min_span m, it is within fit_max_slope_deg of parallel and
         wall_dist m from the lidar (0 / None / None = no check, the 2026-11-13 rule).
+        wall_dist (lo, None): the upper limit is the corridor's width as measured while
+        driving (measure_corridor; until 2026-11-30 a fixed 0.40 m, made for the 0.40 m
+        school field: in the 1.0 m corridors of the WRO field the island 0.5 m away was
+        never a wall, 2-D field 0 of 12 laps on a 1.0 / 0.6 m mix).
         Replaying the 11-13 bags (LOGBOOK 2026-11-20): the false full locks of run 4 and of
         run 3 with the corrected lidar came from 6-7 points bunched within 3-5 cm behind
         the car (a line 11-25 deg off, 0.05 m from the lidar); the span and distance checks
@@ -273,6 +277,12 @@ class CornerPolicy:
         self.state = FOLLOW
         self.pose = None
         self.odo = 0.0
+        self.turned = 0.0            # heading turned since the start (rad, + = left)
+        self.corridor = None         # corridor width measured while driving (m), see there
+        self.widths = []             # (driven distance, width) of the recent measurements
+        self.side_search = 1.5       # m: walls are looked for this far to each side for the
+        #                              width (WRO 2026 corridors are at most 1.0 m + 0.1)
+        self.width_window = 0.3      # m of driving whose widths make the median
         self.mark_odo = 0.0          # driven distance when the state started
         self.mark_yaw = 0.0          # heading when the turn started
         self.corners = 0
@@ -292,6 +302,7 @@ class CornerPolicy:
         """
         if self.pose is not None:
             self.odo += math.hypot(x - self.pose[0], y - self.pose[1])
+            self.turned += _wrap(yaw - self.pose[2])
         if self.start is None:
             self.start = (x, y, yaw)
         self.pose = (x, y, yaw)
@@ -313,6 +324,62 @@ class CornerPolicy:
             return 0.0
         (o0, y0), (o1, y1) = self.trail[0], self.trail[-1]
         return _wrap(y1 - y0) / (o1 - o0)
+
+    def measure_corridor(self, r, angles):
+        """
+        Measure the corridor's width on this scan; keep the median as self.corridor.
+
+        The median of the last width_window m of driving (2026-11-30, FIELD_REVIEW 5.2:
+        measured on the field instead of the 0.40 m school corridor written into the rule).
+
+        Each side: the nearest wall within side_search m in the fit window (the points
+        within 0.12 m of the nearest ones, a least-squares line, refitted on the points
+        within 3 cm of it). Both lines nearly parallel (5 deg) and within 25 deg of the car's
+        heading: width = the two distances from the lidar. Called in follow with no corner
+        ahead only; after a turn the last straight's widths drop out of the window within
+        width_window m, so a WRO field whose straights are 1.0 and 0.6 m gets each one's.
+        """
+        ok = np.isfinite(r)
+        x, y = r[ok] * np.cos(angles[ok]), r[ok] * np.sin(angles[ok])
+        lo, hi = self.fit_window
+        lines = []
+        for side in (1.0, -1.0):
+            d = side * y
+            m = (x >= lo) & (x <= hi) & (d > 0.03) & (d < self.side_search)
+            if m.sum() < 6:
+                return
+            m &= d < np.sort(d[m])[2] + 0.12             # the nearest wall on this side
+            for _ in range(2):
+                if m.sum() < 6 or np.ptp(x[m]) < 0.15:
+                    return
+                a, b = np.polyfit(x[m], y[m], 1)
+                m &= np.abs(a * x + b - y) / math.hypot(1.0, a) < 0.03
+            lines.append((abs(b) / math.hypot(1.0, a), math.atan(a)))
+        (dl, al), (dr, ar) = lines
+        if abs(al - ar) > math.radians(5.0) or max(abs(al), abs(ar)) > math.radians(25.0):
+            return
+        self.widths = [w for w in self.widths if self.odo - w[0] <= self.width_window]
+        self.widths.append((self.odo, dl + dr))
+        if len(self.widths) >= 3:
+            self.corridor = float(np.median([w for _, w in self.widths]))
+
+    def side_limit(self):
+        """How far to the side a corridor wall can be (m): max_side, or the measured corridor."""
+        if self.corridor is None:
+            return self.max_side
+        return max(self.max_side, self.corridor + 0.05)
+
+    def wall_ok(self, dist, wall_dist=(0.12, None)):
+        """
+        Return whether a wall line dist m from the lidar can be this corridor's (lo, hi).
+
+        hi None: the measured corridor + 3 cm (the car's own half width keeps the inner
+        wall at least 0.09 m inside that), side_limit while it is not measured yet.
+        """
+        lo, hi = wall_dist
+        if hi is None:
+            hi = self.corridor + 0.03 if self.corridor is not None else self.side_limit()
+        return lo <= dist <= hi
 
     def reset(self):
         """
@@ -392,14 +459,14 @@ class CornerPolicy:
         The line is fitted to this side's points from cross_back m behind the lidar to
         entry_dist ahead (behind the car the black wall is seen from >= 0.47 m, or
         remembered), with parallel_line (within atan(max_slope) of parallel), spread over
-        fit_min_span, 0.12-0.40 m from the lidar. Only beams landing beyond_line m or more
-        beyond it count.
+        fit_min_span, 0.12 m to the corridor's width from the lidar (wall_ok). Only beams
+        landing beyond_line m or more beyond it count.
         """
         ok = np.isfinite(r)
         rr = np.where(ok, r, 0.0)
         x, y = rr * np.cos(angles), rr * np.sin(angles)
         side = sign * y
-        cand = (ok & (side > 0.03) & (side < self.max_side) & (x > -self.cross_back)
+        cand = (ok & (side > 0.03) & (side < self.side_limit()) & (x > -self.cross_back)
                 & (x < self.entry_dist))
         line = parallel_line(x, y, cand, max_slope)
         if line is None:
@@ -414,7 +481,7 @@ class CornerPolicy:
         if inl.sum() < 6 or np.ptp(x[inl]) < max(self.fit_min_span, 0.10):
             return None
         a, b = np.polyfit(x[inl], y[inl], 1)
-        if abs(a) > max_slope or not 0.12 <= abs(b) / math.hypot(1.0, a) <= 0.40:
+        if abs(a) > max_slope or not self.wall_ok(abs(b) / math.hypot(1.0, a)):
             return None
         xc = self._crossings(x, y, rr, angles, sign, a, b, beyond_line)
         # ahead of the wall seen: behind it the beams pass the island's START (the corner
@@ -442,8 +509,15 @@ class CornerPolicy:
         the window gave a slope of -0.8 and a wrong 'open' side (2026-11-13 sim).
         fit_hi (auto): use the points up to this far ahead instead (wall seen directly,
         beyond the blind range), find the line with parallel_line, not least squares, and
-        only a line 0.12-0.40 m from the lidar counts (a corridor wall).
-        wall_dist (lo, hi): the same distance check for the least-squares line (follow).
+        only a line 0.12 m to the corridor's width from the lidar counts (a corridor wall).
+        wall_dist (lo, hi): the same distance check for the line of follow (wall_ok).
+
+        Follow (2026-11-30): the line is parallel_line's over the wall's points up to
+        entry_dist ahead, then least squares on its points. Until then a least-squares
+        line of the points in fit_window only: with the island in the blind spot (a start,
+        just after a turn) those few points gave a line 7 deg off (2-D field, 2.4 x 1.6 m),
+        the beams that hit the island farther on landed 'beyond' it and made an end 0.5 m
+        ahead of a wall that went on for 1.3 m: blocked at the start.
         """
         sign = self.sign if sign is None else sign
         ok = np.isfinite(r)
@@ -453,24 +527,28 @@ class CornerPolicy:
         lo, hi = self.fit_window
         if fit_hi is not None:
             hi = fit_hi
-        cand = ok & (side > 0.03) & (side < self.max_side) & (x > lo)
+        cand = ok & (side > 0.03) & (side < self.side_limit()) & (x > lo)
         near = cand & (x <= hi)
         if near.sum() < 6:
             return None
         if fit_hi is None:
+            line = parallel_line(x, y, cand & (x <= max(hi, self.entry_dist)),
+                                 max_slope if max_slope is not None else 0.84)
+            if line is None:
+                return None
+            near = line[2]
             a, b = np.polyfit(x[near], y[near], 1)
         else:
             line = parallel_line(x, y, near, max_slope if max_slope is not None else 0.36)
             if line is None:
                 return None
             a, b, near = line
-            # a corridor wall, not something against the car: 0.12-0.40 m from the lidar
-            if not 0.12 <= abs(b) / math.hypot(1.0, a) <= 0.40:
+            # a corridor wall, not something against the car
+            if not self.wall_ok(abs(b) / math.hypot(1.0, a)):
                 return None
         if np.ptp(x[near]) < min_span or (max_slope is not None and abs(a) > max_slope):
             return None
-        if wall_dist is not None and not (
-                wall_dist[0] <= abs(b) / math.hypot(1.0, a) <= wall_dist[1]):
+        if wall_dist is not None and not self.wall_ok(abs(b) / math.hypot(1.0, a), wall_dist):
             return None
         res = np.abs(a * x + b - y) / math.hypot(1.0, a)
         on = cand & (res < 0.03)
@@ -526,8 +604,9 @@ class CornerPolicy:
         x, y = r[ok] * np.cos(angles[ok]), r[ok] * np.sin(angles[ok])
         lo, hi = self.fit_window
         out = {}
+        limit = self.side_limit()
         for name, side in (('left', 1.0), ('right', -1.0)):
-            m = (x >= lo) & (x <= hi) & (side * y > 0.03) & (side * y < self.max_side)
+            m = (x >= lo) & (x <= hi) & (side * y > 0.03) & (side * y < limit)
             out[name] = None
             for _ in range(2):                    # fit, drop points > 3 cm off, fit again
                 if m.sum() < 6:
@@ -561,7 +640,9 @@ class CornerPolicy:
             heading = -(left[1] + right[1]) / 2.0             # + = car points left
         elif left or right:
             d, ang = left or right
-            half = 0.2                                        # field corridor, about 0.4 m
+            # half the measured corridor (until 2026-11-30 0.2 m, the school field's);
+            # not measured yet: keep the distance, steer the heading only
+            half = d if self.corridor is None else self.corridor / 2.0
             offset = (d - half) if left else (half - d)
             heading = -ang
         else:
@@ -657,7 +738,8 @@ class CornerPolicy:
         lock, now, later, wait = self.predictor.ready(self.sign, px, py, self.curvature(),
                                                       self.driven[self.last_label],
                                                       queued=queued,
-                                                      island=self.island_mask(px, py))
+                                                      island=self.island_mask(px, py),
+                                                      corner=self._island_now())
         self.prediction = (now, later, wait)
         if lock and self.end_seen is not None:
             # never lock while the end is still far ahead (see max_lock_end)
@@ -748,9 +830,14 @@ class CornerPolicy:
         2026 (9.24.2) wants the car to stop completely inside the start straight, so it
         also stops once the front bumper, plus the ~5 cm the wheels still roll, would
         come within 3 cm of the straight's end (end <= finish_end).
+
+        The laps are the heading turned (the EKF's, net of the small corrections), within
+        45 deg of laps x 360 deg (2026-11-30; until then 4 corners a lap: in a 1.0 m
+        corridor the car sometimes followed the walls round a corner without a full lock,
+        the corner was not counted and it stopped a lap late; an L-shaped field has six).
         """
-        if (not self.stop_after_laps or self.corners < 4 * self.stop_after_laps
-                or self.pose is None or self.start is None):
+        if (not self.stop_after_laps or self.pose is None or self.start is None
+                or abs(self.turned) < (self.stop_after_laps - 0.125) * 2.0 * math.pi):
             return False
         x, y, yaw = self.pose
         sx, sy, syaw = self.start
@@ -767,6 +854,8 @@ class CornerPolicy:
         r = np.asarray(ranges, dtype=float)
         angles = angle_min + angle_increment * np.arange(len(r))
         angles = (angles + math.pi) % (2.0 * math.pi) - math.pi
+        if self.state == FOLLOW and self.armed_odo is None and not self.approach:
+            self.measure_corridor(r, angles)          # on a straight, no corner ahead
         self.approach = False
         if self.sign == 0.0:
             self._find_direction(r, angles)
