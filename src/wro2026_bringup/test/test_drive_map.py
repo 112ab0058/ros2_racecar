@@ -35,8 +35,16 @@ def test_foxglove_is_read_only():
 
 def test_bag_has_the_training_data():
     topics = re.search(r'BAG_TOPICS = \[(.*?)\]', _text(), re.S).group(1)
-    for name in ('/scan', '/cmd_vel_out', '/odometry/filtered', '/tf_static'):
+    for name in ('/scan', '/cmd_vel_out', '/odometry/filtered', '/tf_static', '/wall_heading'):
         assert "'%s'" % name in topics
+
+
+def test_wall_heading_runs_by_default_and_can_be_turned_off():
+    """2026-11-30: the EKF's absolute heading (the gyro's scale from the walls)."""
+    text = _text()
+    assert "executable='wall_heading_node'" in text
+    assert "DeclareLaunchArgument('wall_heading', default_value='true')" in text
+    assert "condition=IfCondition(LaunchConfiguration('wall_heading'))" in text
 
 
 def test_script_asks_first_and_keeps_the_limits():

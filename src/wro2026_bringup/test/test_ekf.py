@@ -26,12 +26,21 @@ def test_2d_frames_and_rate():
     assert p['frequency'] >= 20.0
 
 
-def test_fuse_velocities_only():
-    """No absolute pose from two sources: odom gives vx, vy; the gyro gives vyaw."""
+def test_fuse_velocities_and_one_absolute_heading():
+    """
+    No absolute pose from two sources: odom gives vx, vy; the gyro vyaw; the walls yaw.
+
+    2026-11-30: wall_heading_node's heading (the gyro's with the day's scale error
+    measured on the square walls) is the one absolute value fused.
+    """
     p = params()
     assert fused(p['odom0_config']) == {'vx', 'vy'}
     assert fused(p['imu0_config']) == {'vyaw'}       # firmware zeroes accel at boot
+    assert fused(p['pose0_config']) == {'yaw'} and p['pose0'] == '/wall_heading'
     assert p['odom0'] == '/odom' and p['imu0'] == '/imu/data'
+    assert not p['pose0_differential'] and not p['pose0_relative']
+    assert not [k for k in p if k[:-1] in ('odom', 'imu', 'pose', 'twist') and k[-1] != '0'
+                and k[-1].isdigit()]                 # no second source of anything
 
 
 def test_only_the_ekf_publishes_odom_tf():

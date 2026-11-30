@@ -21,6 +21,8 @@ LSLIDAR N10P 光達的 ROS 2 driver（純 Python），**只讀**：不會送任�
 | `wro2026_lidar_n10p/scan_node.py` | ROS 2 node `n10p_scan`：發佈 `/scan`（`sensor_msgs/LaserScan`）、`/diagnostics` |
 | `config/n10p.yaml`、`launch/scan.launch.py` | 參數和 launch |
 | `test/test_protocol.py` | 用合成封包測解碼、重組、角度方向、只讀保證、參數和 yaml 一致 |
+| `wro2026_lidar_n10p/wall_heading.py`、`wall_heading_node.py` | 2026-11-30～12-01：用場地的牆量**陀螺儀當天的比例誤差**，送修正後的方向給 EKF（`/wall_heading`，`wro2026_bringup` 的 `ekf.yaml` pose0；`drive_map.launch.py` 預設開，`wall_heading:=false` 關）。直道上每張 `/scan`（只用真的回波）量牆的方向；每段直道第一次經過時記下，之後每圈回到同一段再量，「一圈後漂了多少」就是陀螺儀一圈的誤差，所有直道一起求比例（牆不用互相垂直）。同一段直道再看到一次（2 段以上）才送；比例超過 1.5 % 或對不上擬合線就不送（EKF 只靠陀螺儀，跟以前一樣）。為什麼不直接每秒把方向拉到牆：每段直道量到的值會偏 ±1°（黑泡棉的回波，跟 FIELD_REVIEW A9 同類），直接拉位置反而變差。錄影重播（`tools/real/wall_heading_replay.py`）16 次經過起點：方向 1.52 → 0.76°、位置 2.19 → 1.38 cm |
+| `test/test_wall_heading.py` | 合成房間：牆的角度、陀螺儀少 0.3 % 時估出 −0.3 %（牆不是直角也一樣）、直道沒再看到前不送、比例不合理就不送、轉彎中的掃描不用 |
 
 ## 第一次接上（明天有延長線之後）
 

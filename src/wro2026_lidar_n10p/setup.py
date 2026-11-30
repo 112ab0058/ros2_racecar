@@ -22,6 +22,7 @@ setup(
             'scan_node = wro2026_lidar_n10p.scan_node:main',
             'listen = wro2026_lidar_n10p.listen:main',
             'scan_memory_node = wro2026_lidar_n10p.scan_memory_node:main',
+            'wall_heading_node = wro2026_lidar_n10p.wall_heading_node:main',
         ],
     },
 )
