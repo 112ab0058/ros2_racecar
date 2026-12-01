@@ -16,3 +16,5 @@ log/
 Thumbs.db
 .vscode/
 .env
+.pytest_cache/
+.scratch/

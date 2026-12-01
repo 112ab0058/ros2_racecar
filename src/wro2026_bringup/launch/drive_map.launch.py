@@ -35,6 +35,8 @@ BAG_TOPICS = ['/scan', '/scan_echo2', '/cmd_vel', '/cmd_vel_out', '/odom', '/imu
               '/scan_filled', '/bc/cmd_vel', '/bc/decision', '/bc/state', '/bc/stop',
               # camera wall bottoms and the frames used (wro2026_camera_c70, image_rate)
               '/camera/wall_scan', '/camera/image/compressed',
+              # qwen3vl sidecar inference results (when running)
+              '/qwen3vl/result',
               # node health, e.g. c70_wall pitch_fix_deg / pitch_fix_pairs (2026-11-27)
               '/diagnostics']
 

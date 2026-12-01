@@ -8,7 +8,7 @@ set -eo pipefail
 
 WS="$HOME/racecar_ws"
 STAGE="$WS/.deploy"
-PKGS=(wro2026_base_r550 wro2026_lidar_n10p wro2026_description wro2026_bringup wro2026_sim_r550 wro2026_imitation wro2026_camera_c70)
+PKGS=(wro2026_base_r550 wro2026_lidar_n10p wro2026_description wro2026_bringup wro2026_sim_r550 wro2026_imitation wro2026_camera_c70 qwen3vl_interfaces qwen3vl_ros)
 
 for p in "${PKGS[@]}"; do
     if [ ! -d "$STAGE/src/$p" ]; then
@@ -34,6 +34,13 @@ cp "$STAGE"/tools/real/orin_*.sh "$STAGE"/tools/real/analyze_*.py \
 rm -rf "$STAGE"
 
 source /opt/ros/jazzy/setup.bash
+VENV_SP="/opt/venv/lib/python3.12/site-packages"
+if [ -d "$VENV_SP" ]; then
+    case ":${PYTHONPATH:-}:" in
+        *":$VENV_SP:"*) ;;
+        *) export PYTHONPATH="$VENV_SP${PYTHONPATH:+:$PYTHONPATH}" ;;
+    esac
+fi
 cd "$WS"
 colcon build --packages-select "${PKGS[@]}"
 

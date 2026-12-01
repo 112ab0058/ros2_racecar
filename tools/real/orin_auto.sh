@@ -94,6 +94,14 @@ source "$HOME/racecar_ws/install/setup.bash"
 # with the same variable, or they look silent.
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 
+VENV_SP="/opt/venv/lib/python3.12/site-packages"
+if [ -d "$VENV_SP" ]; then
+    case ":${PYTHONPATH:-}:" in
+        *":$VENV_SP:"*) ;;
+        *) export PYTHONPATH="$VENV_SP${PYTHONPATH:+:$PYTHONPATH}" ;;
+    esac
+fi
+
 BUSY="wro2026_base_r550/(feedback_node|base_node|web_teleop_node)|wro2026_lidar_n10p"
 BUSY="$BUSY|robot_state_publisher|foxglove_bridge|ekf_node|slam_toolbox|bc_node"
 BUSY="$BUSY|wro2026_camera_c70"
@@ -154,6 +162,7 @@ LAUNCH_PID=""
 WEB_PID=""
 MEM_PID=""
 CAM_PID=""
+VLM_PID=""
 BC_PID=""
 count() { pgrep -g "$1" | wc -l; }
 stop_group() {      # SIGTERM a process group, wait up to 5 s, then SIGKILL
@@ -167,6 +176,7 @@ finish() {
     stop_group "$WEB_PID"
     [ -n "$WEB_PID" ] && echo "phone page stopped (it published zeros)"
     stop_group "$BC_PID"
+    stop_group "$VLM_PID"
     stop_group "$MEM_PID"
     stop_group "$CAM_PID"
     if [ -n "$LAUNCH_PID" ] && [ "$(count "$LAUNCH_PID")" -gt 0 ]; then
@@ -208,6 +218,12 @@ for _ in $(seq 40); do grep -q "READ ONLY" "$OUT/camera.log" && break; sleep 0.2
 if ! grep -q "READ ONLY" "$OUT/camera.log" || ! kill -0 "$CAM_PID" 2>/dev/null; then
     echo "camera wall node did not start, see $OUT/camera.log"
     exit 1
+fi
+if ros2 pkg prefix qwen3vl_ros >/dev/null 2>&1 && ! pgrep -f "[q]wen3vl_ros" >/dev/null 2>&1; then
+    setsid ros2 run qwen3vl_ros vlm_node --ros-args \
+        -p image_topic:=/camera/image/compressed -p paused:=true \
+        > "$OUT/vlm.log" 2>&1 < /dev/null &
+    VLM_PID=$!
 fi
 setsid ros2 run wro2026_lidar_n10p scan_memory_node > "$OUT/memory.log" 2>&1 < /dev/null &
 MEM_PID=$!

@@ -1,10 +1,15 @@
 """wall.py: wall bottoms, floor projection, ranges; the node stays read-only."""
 import ast
+import importlib.util
 import math
 import os
+from pathlib import Path
 import re
 
 import cv2
+from launch import LaunchContext
+from launch_ros.actions import Node
+from launch_ros.utilities import evaluate_parameters
 import numpy as np
 import pytest
 from wro2026_camera_c70.wall import (FloorCamera, lidar_pitch_fix, rotation, to_ranges,
@@ -197,3 +202,38 @@ def test_lidar_pitch_fix_needs_the_same_wall():
     assert lidar_pitch_fix(model, far, np.full(480, np.inf), 0.13, 480) == (0.0, 0)
     other = lidar_of(truth.floor_points(far)) + 0.30
     assert lidar_pitch_fix(model, far, other, 0.13, 480) == (0.0, 0)
+
+
+def _resolve_wall_launch_params(monkeypatch, **launch_args):
+    """Load wall.launch.py and evaluate c70_wall node parameters with launch_args."""
+    launch_path = os.path.join(PKG, 'launch', 'wall.launch.py')
+    spec = importlib.util.spec_from_file_location('wall_launch', launch_path)
+    wall_launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wall_launch)
+    monkeypatch.setattr(wall_launch, 'get_package_share_directory', lambda _: PKG)
+
+    ctx = LaunchContext()
+    ctx.launch_configurations.update(launch_args)
+    ld = wall_launch.generate_launch_description()
+    nodes = []
+    for action in ld.entities:
+        if isinstance(action, Node):
+            nodes.append(action)
+        else:
+            for sub in (action.visit(ctx) or []):
+                if isinstance(sub, Node):
+                    nodes.append(sub)
+    wall_nodes = [n for n in nodes if n._Node__node_name == 'c70_wall']
+    assert len(wall_nodes) == 1
+    return evaluate_parameters(ctx, wall_nodes[0]._Node__parameters)
+
+
+def test_wall_launch_image_rate_override(monkeypatch):
+    """Omitted/empty image_rate keeps config only; non-empty adds float override."""
+    config = Path(os.path.join(CONFIG, 'c70_wall.yaml'))
+    assert _resolve_wall_launch_params(monkeypatch) == (config,)
+    assert _resolve_wall_launch_params(monkeypatch, image_rate='') == (config,)
+    assert _resolve_wall_launch_params(monkeypatch, image_rate='5.0') == (
+        config,
+        {'image_rate': 5.0},
+    )
