@@ -9,8 +9,12 @@
 # Vz_to_Akm_Angle) turns the radius into a right-front wheel angle, clamps it to
 # -0.49..+0.32 rad, and maps it to the servo with a cubic fit: left full lock =
 # PWM 1209 (291 us from 1500), right full lock = 2294 clipped to 2200 (700 us).
-# This test photographs the front wheels at 13 commands so the wheel angle per
+# This test photographs the front wheels at 14 commands so the wheel angle per
 # PWM can be compared left vs right without tyre slip.
+# 2026-12-01 firmware (vendor build 1201b): left turns may go down to 0.315 m
+# (MINI_AKM_MIN_TURN_RADIUS_LEFT) and the clamp is -0.49..+0.35 rad, so a 0.35 m
+# left command now gives 0.3224 rad (PWM 1206, was 1209) and the new step
+# "left 0.315 m" gives 0.3488 rad (PWM 1188). Right turns are unchanged.
 #
 # Run it yourself in an ssh terminal (it waits for Enter; Claude Code cannot see
 # the wheels). Before running:
@@ -91,12 +95,16 @@ OUT, V = sys.argv[1], float(sys.argv[2])
 STEP_MAX = 60.0         # s per step, then stop and wait
 VX_SCALE = 1.035        # base_node divides vx and wz by it (r550_feedback.yaml)
 L, W = 0.144, 0.162     # firmware Akm_axlespacing, Akm_wheelspacing
-FULL = 0.35             # firmware MINI_AKM_MIN_TURN_RADIUS
+FULL = 0.35             # firmware MINI_AKM_MIN_TURN_RADIUS (right turns)
+FULL_LEFT = 0.315       # firmware MINI_AKM_MIN_TURN_RADIUS_LEFT (2026-12-01 build)
+CLAMP = (-0.49, 0.35)   # firmware balance.c 192 (2026-12-01 build; was +0.32)
+FULL_STEPS = (FULL_LEFT, FULL, -FULL)   # ask about buzzing / end stop at these
 
 # (label, radius in m: + left, - right, 0 straight)
 STEPS = [('直走', 0.0),
          ('左轉 半徑 1.0 m', 1.0), ('左轉 半徑 0.7 m', 0.7), ('左轉 半徑 0.5 m', 0.5),
-         ('左轉 半徑 0.42 m', 0.42), ('左滿舵（半徑 0.35 m）', FULL),
+         ('左轉 半徑 0.42 m', 0.42), ('左轉 半徑 0.35 m（舊的左滿舵）', FULL),
+         ('左滿舵（新，半徑 0.315 m）', FULL_LEFT),
          ('直走（從左邊回正）', 0.0),
          ('右轉 半徑 1.0 m', -1.0), ('右轉 半徑 0.7 m', -0.7), ('右轉 半徑 0.5 m', -0.5),
          ('右轉 半徑 0.42 m', -0.42), ('右滿舵（半徑 0.35 m）', -FULL),
@@ -110,10 +118,11 @@ def firmware(radius):
     vx_i = int(V / VX_SCALE * 1000)
     wz_i = int(V / radius / VX_SCALE * 1000)
     vx, wz = vx_i / 1000.0, wz_i / 1000.0
-    if abs(vx / wz) <= FULL:
-        wz = math.copysign(abs(vx) / FULL, wz)
+    full = FULL_LEFT if vx * wz > 0 else FULL         # usartx.c Vz_to_Akm_Angle
+    if abs(vx / wz) <= full:
+        wz = math.copysign(abs(vx) / full, wz)
     angle = math.atan(L / (vx / wz + 0.5 * W))
-    angle = max(-0.49, min(0.32, angle))
+    angle = max(CLAMP[0], min(CLAMP[1], angle))
     servo = -0.628 * angle ** 3 + 1.269 * angle ** 2 - 1.772 * angle + 1.573
     pwm = max(800, min(2200, int(1500 + (servo - 1.572) * 636.56)))
     return vx_i, wz_i, angle, pwm
@@ -212,7 +221,7 @@ def main():
             print('  前輪轉向中。手機在車子正上方，四個輪子和兩根棍子都要入鏡，拍一張。')
             a = ask('  拍完按 Enter（%d s 內沒按會自動停）' % STEP_MAX, STEP_MAX)
             buzz = stop = note = ''
-            if a is not None and a != 'q' and abs(radius) == FULL:
+            if a is not None and a != 'q' and radius in FULL_STEPS:
                 left = STEP_MAX - (time.time() - start)
                 buzz = ask('  舵機有沒有一直發出嗡嗡聲？(y / n / 備註)', max(left, 1.0)) or ''
                 left = STEP_MAX - (time.time() - start)
