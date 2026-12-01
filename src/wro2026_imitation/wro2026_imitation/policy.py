@@ -97,6 +97,120 @@ def path_text(point):
     return '%s的牆%s' % (side_word(deg), '（記憶的點）' if remembered else '')
 
 
+class BodyCheck:
+    """
+    Self-check: lidar beams that see the car itself (2026-12-01, FIELD_REVIEW item 4).
+
+    On the 11-28 field the car was carried in, a cable at the back right moved a little,
+    and beam 221.25 deg (outside the mask) now and then returned 0.11 m, inside the car.
+    The memory kept those points (30 s), the first run said "the corner does not fit" and
+    every 重置 was refused ("右後 車身內（記憶的點）"), and it took a while to see why.
+
+    Only measured returns (not remembered points) deeper than `depth` inside the car
+    outline (policy.outline_gap) count, on a beam that is one of at most `max_width`
+    neighbours inside the car on that scan with no point just outside the car (within
+    `touching` m) on the `near_beams` beams either side (narrow and alone: a cable or
+    a part, not a wall the car stands or scrapes against). A beam fails when such
+    returns
+      - come on at least `share` of the first `start_scans` scans (the car stands at the
+        start: something there all the time), or
+      - come at the same range (within `same` m) at two places `apart` m or more of
+        driving apart: it moves with the car, so it is part of the car, not a wall
+        or a hand.
+    The 36 recorded runs of 11-20..11-28, whole (replayed 2026-12-01): failed on the
+    cable of 11-28 18:18 (221.25 and 184.50 deg, at 106 and 148 s) and on 11-20 19:25
+    (324 deg, 0.10 m, at 87 s; parts of the car were seen as obstacles that day); none
+    at the start. Without the narrow / alone rule also two runs where the car scraped
+    along a wall while driven by hand (11-26 20:55, 11-28 19:30: up to 16 beams in a
+    row, 0-19 mm in, the wall at the same range all along). Such a point already
+    latches too_close when the car would move; this says why.
+
+    failed: {beam index: (deg 0-360 counter-clockwise from ahead as the lidar mask is
+    written, range m)}; started: the start scans are done.
+    """
+
+    def __init__(self, start_scans=20, share=0.5, depth=0.005, apart=0.3, same=0.015,
+                 max_width=3, near_beams=6, touching=0.03):
+        """Set the limits (scans, share, m, beams); see the class docstring."""
+        self.max_width = max_width
+        self.near_beams = near_beams
+        self.touching = touching
+        self.start_scans = start_scans
+        self.share = share
+        self.depth = depth
+        self.apart = apart
+        self.same = same
+        self.seen = 0
+        self.count = None                # per beam: start scans with a return inside
+        self.sightings = {}              # beam -> [(driven m, range m)] inside the car
+        self.failed = {}
+        self.started = False
+
+    def on_scan(self, ranges, angle_min, angle_increment, remembered=None, odo=None):
+        """
+        Take one scan; return the beams that failed on it (a dict like failed, may be {}).
+
+        remembered: mask of filled-in beams (not used); odo: metres driven (odometry).
+        """
+        r = np.asarray(ranges, dtype=float)
+        gap = outline_gap(r, angle_min, angle_increment)
+        inside = gap < -self.depth
+        if remembered is not None and len(remembered) == len(r):
+            inside &= ~np.asarray(remembered, dtype=bool)
+        new = {}
+
+        def mark(i):
+            if i not in self.failed:
+                new[i] = self.failed[i] = (
+                    math.degrees(angle_min + angle_increment * i) % 360.0, float(r[i]))
+        # narrow things only: a wall the car scrapes along fills many beams in a row ...
+        idx = np.nonzero(inside)[0]
+        groups = np.split(idx, np.nonzero(np.diff(idx) > 1)[0] + 1) if len(idx) else []
+        narrow = [int(i) for g in groups if len(g) <= self.max_width for i in g]
+        # ... and alone: such a wall has points just outside the car on the beams next to
+        # it; a cable or a part does not
+        near = (gap > -self.depth) & (gap < self.touching)
+        n = len(r)
+        part = np.zeros(n, dtype=bool)
+        part[[i for i in narrow if not any(
+            near[(i + d) % n] for d in range(-self.near_beams, self.near_beams + 1) if d)]] = True
+        if not self.started:
+            if self.count is None or len(self.count) != n:
+                self.count, self.seen = np.zeros(n, int), 0
+            self.count += part
+            self.seen += 1
+            if self.seen >= self.start_scans:
+                self.started = True
+                for i in np.nonzero(self.count >= self.share * self.seen)[0]:
+                    mark(int(i))
+        if odo is not None:
+            for i in np.nonzero(part)[0]:
+                i = int(i)
+                seen = self.sightings.setdefault(i, [])
+                if any(abs(odo - o) >= self.apart and abs(r[i] - x) <= self.same
+                       for o, x in seen):
+                    mark(i)
+                if not seen or abs(odo - seen[-1][0]) > 0.02:
+                    seen.append((odo, float(r[i])))
+                    del seen[:-50]
+        return new
+
+    def text(self):
+        """One line for the phone ('' when nothing failed)."""
+        if not self.failed:
+            return ''
+        beams = sorted(self.failed)
+        runs = np.split(np.array(beams), np.nonzero(np.diff(beams) > 1)[0] + 1)
+        parts = []
+        for run in runs:
+            a, b = self.failed[run[0]][0], self.failed[run[-1]][0]
+            near = min(self.failed[i][1] for i in run)
+            span = '%.2f°' % a if run[0] == run[-1] else '%.2f～%.2f°' % (a, b)
+            parts.append('%s %s（%.2f m）' % (side_word((a + b) / 2.0), span, near))
+        return ('自我檢查沒過：%s 有光達點在車身內，線或零件可能擋到光達。按「停止」，'
+                '重量遮罩（lidar_snap.py mask 30）再開始' % '、'.join(parts))
+
+
 REASON_TEXT = {'no_scan': '沒有光達資料，停', 'bad_scan': '光達資料格式不對，停',
                'no_odom': '沒有里程計（EKF），停'}
 CORNER_TEXT = {'follow': '保持中線', 'delay': '等著打滿', 'turn': '打滿轉彎',
@@ -135,6 +249,9 @@ def state_text(reason, driver, policy_state=None, corners=0, direction=None):
     """
     if reason == TOO_CLOSE:
         # the phone page shows its 重置 button while this text contains 鎖住
+        if getattr(driver, 'inside_car', None):      # driving away cannot help (2026-12-01)
+            return ('鎖住停車：車身內有點（%s），線或零件可能擋到光達。按「停止」，重量遮罩'
+                    '（lidar_snap.py mask 30）' % point_text(driver.inside_car))
         if getattr(driver, 'predicted', False):
             where = path_text(driver.close_point) if driver.close_point else ''
             now = ('現在往前開還會碰到：%s，先用按鍵開離' % path_text(driver.close_now)
@@ -248,6 +365,7 @@ class Driver:
         self.close_point = None     # (deg, gap m, remembered) that latched too_close
         self.close_now = None       # same, the closest point inside the margins now (or None)
         self.nearest = None         # (deg, gap m, remembered) closest point of the last scan
+        self.inside_car = None      # same, the deepest point inside the car outline itself
         self.decide = decide
         self.speed = speed
         self.wz = speed / turn_radius
@@ -334,6 +452,9 @@ class Driver:
         self.nearest = (None if not np.isfinite(gap[k]) else
                         (math.degrees(angle_min + angle_increment * k), float(gap[k]),
                          bool(mem[k])))
+        # a point inside the car itself: a cable or part in the lidar's plane, or the
+        # memory of one (11-28: 重置 refused, "右後 車身內（記憶的點）")
+        self.inside_car = self.nearest if self.nearest and self.nearest[1] < 0.0 else None
         if self.predictor is not None and not self.latched:
             if self.needs_odom and (self.odom_time is None
                                     or t - self.odom_time > self.scan_timeout):
@@ -391,6 +512,9 @@ class Driver:
                 or self.reason != TOO_CLOSE):
             return False, '沒有新的光達資料'
         if self.close_now:
+            if self.inside_car:
+                return False, ('還太靠近：%s。車身內有點，線或零件可能擋到光達：按「停止」，'
+                               '重量遮罩' % point_text(self.inside_car))
             return False, '還太靠近：%s' % point_text(self.close_now)
         self.latched = False
         self.close_point = None

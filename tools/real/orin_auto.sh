@@ -228,6 +228,12 @@ if ! grep -q "PUBLISHING" "$OUT/bc.log"; then
     echo "bc_node did not start, see $OUT/bc.log"
     exit 1
 fi
+# self-check (2026-12-01, policy.BodyCheck): lidar returns inside the car, on its first 20
+# scans (2 s) and all run long; the launcher page shows SELFCHECK FAILED lines as a warning
+for _ in $(seq 24); do grep -q "SELFCHECK" "$OUT/bc.log" && break; sleep 0.25; done
+CHECK=$(grep -o "SELFCHECK.*" "$OUT/bc.log" | head -n 1)
+echo "${CHECK:-SELFCHECK not done yet (no scans in 6 s)}"
+CHECKS_SHOWN=$(grep -c "SELFCHECK FAILED" "$OUT/bc.log")
 
 TOKEN_ARG=()
 if [ -n "${DRIVE_TOKEN:-}" ]; then TOKEN_ARG=(-p "token:=$DRIVE_TOKEN"); fi
@@ -261,6 +267,11 @@ while [ "$SECONDS" -lt "$END" ]; do
     if [ "$NET_NOW" != "$NET_LAST" ]; then
         { date '+%F %T.%N'; echo "$NET_NOW"; } >> "$OUT/net.log"
         NET_LAST="$NET_NOW"
+    fi
+    CHECKS=$(grep -c "SELFCHECK FAILED" "$OUT/bc.log")
+    if [ "$CHECKS" -gt "$CHECKS_SHOWN" ]; then
+        grep -o "SELFCHECK FAILED.*" "$OUT/bc.log" | tail -n 1
+        CHECKS_SHOWN=$CHECKS
     fi
     if [ -e "$OUT/stop" ]; then echo "stop requested"; break; fi
     if ! kill -0 "$WEB_PID" 2>/dev/null; then echo "phone page ended"; break; fi

@@ -336,8 +336,11 @@ class Launcher:
                 self.linger = (linger_on(), time.monotonic())
             warn = [] if self.linger[0] else [LINGER_WARNING]
         st = 'other' if other else (run.state() if run else 'idle')
-        tail = [line for line in (run.text() if run else '').splitlines()
-                if not line.startswith('PHONE_URL')][-6:]
+        lines = (run.text() if run else '').splitlines()
+        tail = [line for line in lines if not line.startswith('PHONE_URL')][-6:]
+        # bc_node's self-check (2026-12-01): lidar returns inside the car at the start
+        warn += [line.split('SELFCHECK FAILED: ', 1)[1] for line in lines
+                 if 'SELFCHECK FAILED: ' in line][-1:]
         training = self.training
         if training is not None and training.alive() and st in ('idle', 'ended'):
             st = 'training'

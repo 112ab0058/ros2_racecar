@@ -32,7 +32,10 @@ Publishes:
   bc/decision  std_msgs/Int8               -1 stop, 0 left, 1 straight, 2 right,
                                            3 full left, 4 full right
   bc/state     std_msgs/String             one Chinese line for the phone: what it does
-                                           and why (too close: where), nearest point
+                                           and why (too close: where), nearest point;
+                                           first the self-check if it failed (lidar
+                                           returns inside the car on the first scans,
+                                           policy.BodyCheck; log line SELFCHECK)
   bc/probs     std_msgs/Float32MultiArray  network output for each scan (policy model)
   cmd_vel      geometry_msgs/Twist         only with publish_cmd true (topic cmd_topic)
 Subscribes (besides scan and odometry):
@@ -60,8 +63,8 @@ from std_msgs.msg import Empty, Float32MultiArray, Int8, String
 from .corner import CornerPolicy, FULL_LEFT, FULL_RIGHT
 from .features import LABELS
 from .model import MLP
-from .policy import (center_policy, check_model, Driver, model_policy, OK, state_text, STOP,
-                     stop_kind)
+from .policy import (BodyCheck, center_policy, check_model, Driver, model_policy, OK,
+                     state_text, STOP, stop_kind)
 from .rule_start import RuleStart
 
 # name, default, description
@@ -170,6 +173,9 @@ class BcNode(Node):
         self.publish_cmd = bool(p['publish_cmd'])
         self.counts = collections.Counter()
         self.last_reason = None
+        # self-check of the first scans: lidar returns inside the car (policy.BodyCheck)
+        self.body = BodyCheck()
+        self.odo, self.last_xy = 0.0, None   # metres driven (odometry), for it
 
         self.decision_pub = self.create_publisher(Int8, 'bc/decision', 10)
         self.probs_pub = self.create_publisher(Float32MultiArray, 'bc/probs', 10)
@@ -200,6 +206,10 @@ class BcNode(Node):
 
     def _on_odom(self, msg):
         q = msg.pose.pose.orientation
+        xy = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+        if self.last_xy is not None:
+            self.odo += math.hypot(xy[0] - self.last_xy[0], xy[1] - self.last_xy[1])
+        self.last_xy = xy
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         self.driver.on_odom(time.monotonic(), msg.pose.pose.position.x,
                             msg.pose.pose.position.y, yaw, msg.twist.twist.linear.x,
@@ -211,6 +221,13 @@ class BcNode(Node):
             remembered = [v >= 1.0 for v in msg.intensities]
         self.driver.on_scan(time.monotonic(), msg.ranges, msg.angle_min, msg.angle_increment,
                             remembered)
+        started = self.body.started
+        if self.body.on_scan(msg.ranges, msg.angle_min, msg.angle_increment, remembered,
+                             self.odo):  # orin_auto.sh and the launcher page show this line
+            self.get_logger().warn('SELFCHECK FAILED: %s' % self.body.text())
+        elif self.body.started and not started and not self.body.failed:
+            self.get_logger().info('SELFCHECK ok: no lidar return inside the car outline '
+                                   'on the first %d scans (checked all run)' % self.body.seen)
         if self.driver.probs is not None:
             self.probs_pub.publish(Float32MultiArray(data=[float(v) for v in self.driver.probs]))
 
@@ -233,6 +250,8 @@ class BcNode(Node):
         policy_state = getattr(self.policy, 'state', None)
         text = state_text(reason, self.driver, policy_state,
                           getattr(self.policy, 'corners', 0), direction)
+        if self.body.failed:             # failed: say so first, for the rest of the run
+            text = self.body.text() + '｜' + text
         self.state_pub.publish(String(data=text))
         self.stop_pub.publish(String(data=stop_kind(reason, policy_state)))
         if self.publish_cmd:

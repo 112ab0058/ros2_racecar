@@ -8,9 +8,10 @@ import pytest
 from wro2026_imitation.features import (FULL_LEFT, LEFT, mirror, N_BINS, N_INPUTS, RIGHT,
                                         scan_features, STRAIGHT)
 from wro2026_imitation.model import MLP
-from wro2026_imitation.policy import (BAD_SCAN, center_rule, check_model, Driver, inside_outline,
-                                      model_policy, NO_ODOM, NO_SCAN, OK, side_word,
-                                      STANDING_STATES, state_text, STOP, stop_kind, TOO_CLOSE)
+from wro2026_imitation.policy import (BAD_SCAN, BodyCheck, center_rule, check_model, Driver,
+                                      inside_outline, model_policy, NO_ODOM, NO_SCAN, OK,
+                                      side_word, STANDING_STATES, state_text, STOP, stop_kind,
+                                      TOO_CLOSE)
 
 BEAMS = 480
 INC = 2.0 * math.pi / BEAMS
@@ -340,3 +341,68 @@ def test_phone_page_names_every_stop_kind():
     stops = re.search(r'const STOPS = \{(.*?)\};', open(page, encoding='utf-8').read(), re.S)
     names = set(re.findall(r'(\w+): ', stops.group(1)))
     assert names == {TOO_CLOSE, NO_SCAN, BAD_SCAN, NO_ODOM} | set(STANDING_STATES)
+
+
+CABLE = int(round(221.25 / 0.75))       # the 11-28 beam: a cable at the back right, 0.11 m
+
+
+def with_cable(base):
+    r = base.copy()
+    r[CABLE] = 0.11
+    return r
+
+
+def test_body_check_at_the_start():
+    """2026-12-01: a cable in the lidar's plane on the first 20 scans (2 s, car standing)."""
+    bc = BodyCheck()
+    r = with_cable(corridor(0.3, 0.3))
+    for _ in range(19):
+        assert bc.on_scan(r, 0.0, INC) == {}
+    assert list(bc.on_scan(r, 0.0, INC)) == [CABLE] and bc.started
+    text = bc.text()
+    assert '自我檢查沒過' in text and '右後 221.25°（0.11 m）' in text and 'mask 30' in text
+
+
+def test_body_check_passes_a_clear_start_and_skips_remembered_points():
+    bc = BodyCheck()
+    mem = np.zeros(BEAMS, dtype=bool)
+    mem[CABLE] = True                                     # filled in from memory: not counted
+    for _ in range(20):
+        bc.on_scan(with_cable(corridor(0.2, 0.2)), 0.0, INC, remembered=mem)
+    assert bc.started and not bc.failed and bc.text() == ''
+
+
+def test_body_check_a_return_now_and_then_that_moves_with_the_car():
+    """11-28 18:18: the beam came only now and then (the memory kept it), with the car."""
+    bc = BodyCheck()
+    clear = corridor(0.3, 0.3)
+    flagged = None
+    for i in range(60):
+        r = with_cable(clear) if i % 7 == 0 else clear
+        if bc.on_scan(r, 0.0, INC, odo=0.01 * i) and flagged is None:
+            flagged = i
+    assert CABLE in bc.failed and flagged == 35            # 0.35 m after the first one
+
+
+def test_body_check_ignores_a_wall_the_car_scrapes_along():
+    """A wall touching the car's side shows points just outside the car next to it."""
+    bc = BodyCheck()
+    for i in range(60):
+        r = scan()
+        r[120] = 0.083                                    # 90 deg: 7 mm into the left side
+        r[123] = 0.100                                    # 92.25 deg: 1 cm outside, the wall
+        bc.on_scan(r, 0.0, INC, odo=0.02 * i)
+    assert not bc.failed
+
+
+def test_a_point_inside_the_car_says_re_measure_the_mask():
+    """11-28: 重置 refused, "右後 車身內（記憶的點）"; driving away cannot help."""
+    d = Driver(always(STRAIGHT), 0.1, 0.5)
+    mem = np.zeros(BEAMS, dtype=bool)
+    mem[CABLE] = True
+    d.on_scan(0.0, with_cable(corridor(0.3, 0.3)), 0.0, INC, remembered=mem)
+    assert d.command(0.05)[3] == TOO_CLOSE
+    text = state_text(TOO_CLOSE, d)
+    assert '鎖住' in text and '車身內有點' in text and '重量遮罩' in text
+    done, why = d.reset(0.05)
+    assert not done and '車身內有點' in why and '重量遮罩' in why
