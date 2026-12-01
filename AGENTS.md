@@ -13,3 +13,17 @@
 - 未經使用者確認目前狀態前，不得修改程式或執行 simulation。
 
 歷史 Phase 的狀態與證據摘要已封存在 `docs/archive/sim_phases/`（`CURRENT_STATE.md`、`TEST_EVIDENCE.md`、`NEXT_PROMPT.md`），需要背景時才讀。
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live as GitHub issues in `112ab0058/ros2_racecar` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/` at repo root, created lazily). See `docs/agents/domain.md`.

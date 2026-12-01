@@ -1,0 +1,112 @@
+services:
+  ollama:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    image: ros2-jazzy-qwen3vl:runtime
+    container_name: ros2-jazzy-qwen3vl-ollama
+    user: "1000:1000"
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    command: ["ollama", "serve"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      OLLAMA_HOST: ${OLLAMA_HOST:-0.0.0.0:11434}
+      OLLAMA_MODELS: /models/ollama
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-4096}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:--1}
+    volumes:
+      - ${HOME}/.ollama:/models/ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    image: ros2-jazzy-qwen3vl:dev
+    container_name: ros2-jazzy-qwen3vl-dev
+    network_mode: host
+    ipc: host
+    stdin_open: true
+    tty: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      WAYLAND_DISPLAY: ${WAYLAND_DISPLAY:-wayland-0}
+      XDG_RUNTIME_DIR: /mnt/wslg/runtime-dir
+      PULSE_SERVER: /mnt/wslg/PulseServer
+      QT_X11_NO_MITSHM: "1"
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+      GRADIO_SERVER_NAME: 0.0.0.0
+      GRADIO_SERVER_PORT: ${GRADIO_SERVER_PORT:-7860}
+      OLLAMA_HOST: ${OLLAMA_HOST:-127.0.0.1:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-vl:2b-instruct-q8_0}
+      OLLAMA_MODELS: /models/ollama
+    volumes:
+      - ./src/qwen3vl_interfaces:/workspace/ws/src/qwen3vl_interfaces
+      - ./src/qwen3vl_ros:/workspace/ws/src/qwen3vl_ros
+      - ${HOME}/.ollama:/models/ollama
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - /mnt/wslg:/mnt/wslg:rw
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  runtime:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    image: ros2-jazzy-qwen3vl:runtime
+    container_name: ros2-jazzy-qwen3vl-runtime
+    user: "1000:1000"
+    network_mode: host
+    ipc: host
+    stdin_open: true
+    tty: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+      RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
+      GRADIO_SERVER_NAME: 0.0.0.0
+      GRADIO_SERVER_PORT: ${GRADIO_SERVER_PORT:-7860}
+      OLLAMA_HOST: ${OLLAMA_HOST:-127.0.0.1:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-vl:2b-instruct-q8_0}
+      OLLAMA_MODELS: /models/ollama
+    volumes:
+      - ./src/qwen3vl_interfaces:/workspace/ws/src/qwen3vl_interfaces
+      - ./src/qwen3vl_ros:/workspace/ws/src/qwen3vl_ros
+      - ${HOME}/.ollama:/models/ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
