@@ -174,7 +174,8 @@ def drain():
     """Drop extra Enters typed ahead; return True if q (or end of input) was among them."""
     quit_seen = False
     while not lines.empty():
-        quit_seen = quit_seen or lines.get_nowait() == 'q'
+        if lines.get_nowait() == 'q':      # always take the line out (no short-circuit)
+            quit_seen = True
     return quit_seen
 
 
