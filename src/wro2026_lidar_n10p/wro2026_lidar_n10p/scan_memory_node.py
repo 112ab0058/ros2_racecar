@@ -37,6 +37,10 @@ PARAMETERS = [
      'while the car waited)'),
     ('keep_dist', 1.0, 'm; forget points stored more than this many metres of driving ago'),
     ('clear_margin', 0.05, 'm; a return this far behind a remembered point clears it'),
+    ('camera_clear', 0.01, 'm; the camera seeing the floor this far beyond a remembered '
+     'point clears it; < 0 = off'),
+    ('camera_bearing_deg', 25.0, 'deg; camera wall points only this close to straight ahead '
+     '(the sides read 4 cm short); < 0 = all'),
 ]
 
 
@@ -49,7 +53,9 @@ class ScanMemoryNode(Node):
         self.p = {n: self.declare_parameter(n, d).value for n, d, _ in PARAMETERS}
         keys = ('laser_x', 'remember_range', 'fill_range', 'keep_time', 'keep_dist',
                 'clear_margin')
-        self.mem = ScanMemory(**{k: float(self.p[k]) for k in keys})
+        cam = {k: (None if self.p[k] < 0 else float(self.p[k]))
+               for k in ('camera_clear', 'camera_bearing_deg')}
+        self.mem = ScanMemory(**{k: float(self.p[k]) for k in keys}, **cam)
         self.history = PoseHistory()
         self.pub = self.create_publisher(LaserScan, self.p['scan_out'], 10)
         self.create_subscription(Odometry, self.p['odom_topic'], self._odom, 20)
@@ -58,6 +64,7 @@ class ScanMemoryNode(Node):
             self.create_subscription(LaserScan, self.p['camera_topic'], self._camera, 10)
         self.warned = False
         self.camera_frames = self.camera_dropped = 0
+        self.cleared = 0                 # mem.camera_cleared at the last report
         self.create_timer(10.0, self._report)
         self.get_logger().info('%s + %s + %s -> %s (READ ONLY)' % (
             self.p['scan_in'], self.p['camera_topic'] or '(no camera)', self.p['odom_topic'],
@@ -82,8 +89,10 @@ class ScanMemoryNode(Node):
     def _report(self):
         if self.p['camera_topic'] and (self.camera_frames or self.camera_dropped):
             self.get_logger().info('camera frames in the last 10 s: %d used, %d dropped (no '
-                                   'odometry at their time)'
-                                   % (self.camera_frames, self.camera_dropped))
+                                   'odometry at their time); %d remembered points cleared '
+                                   'by the camera' % (self.camera_frames, self.camera_dropped,
+                                                      self.mem.camera_cleared - self.cleared))
+            self.cleared = self.mem.camera_cleared
         self.camera_frames = self.camera_dropped = 0
 
     def _scan(self, msg):

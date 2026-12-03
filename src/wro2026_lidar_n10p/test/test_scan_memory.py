@@ -134,17 +134,19 @@ def test_fill_is_not_pulled_closer_by_neighbours():
 
 
 def test_camera_points_fill_blind_beams_and_are_marked():
-    """The camera saw the wall 0.3 m to the left from where the car was 0.1 m ago."""
+    """The camera saw the wall 0.3 m away 20 deg to the left from where the car was 0.1 m ago."""
     mem = ScanMemory(laser_x=0.0)
     mem.on_odom(0.1, 0.0, 0.0)
     cam = np.full(N, np.inf)
-    cam[beam(90)] = 0.3
+    cam[beam(20)] = 0.3
     assert mem.add_camera(0.0, cam, 0.0, INC, pose=(0.0, 0.0, 0.0)) == 1
-    assert np.allclose(mem.pts, [[0.0, 0.3]])                   # placed with the given pose
+    a = beam(20) * INC
+    assert np.allclose(mem.pts, [[0.3 * math.cos(a), 0.3 * math.sin(a)]])   # the given pose
     out, mask = mem.on_scan(0.1, np.full(N, np.inf), 0.0, INC)
     k = int(np.argmin(out))
     assert mask[k] and mem.filled_by_camera[k]
-    assert out[k] == pytest.approx(math.hypot(0.1, 0.3), abs=0.005)
+    assert out[k] == pytest.approx(math.hypot(0.3 * math.cos(a) - 0.1, 0.3 * math.sin(a)),
+                                   abs=0.005)
     lidar = np.full(N, np.inf)
     lidar[beam(-90)] = 0.3                                     # a lidar point on the right
     mem.on_scan(0.2, lidar, 0.0, INC)
@@ -170,6 +172,41 @@ def test_a_lidar_return_behind_a_camera_point_clears_it():
     r[beam(0)] = 0.9
     mem.on_scan(0.1, r, 0.0, INC)
     assert np.allclose(mem.pts, [[0.9, 0.0]])
+
+
+def test_the_camera_clears_a_point_it_sees_the_floor_beyond():
+    """
+    A remembered point 1 cm or more in front of the camera's wall bottom is gone.
+
+    The lidar cannot clear it there (no returns from the black walls up close); 11-28 /
+    12-02 field replays: 137 -> 108 stops with this, 97 with the camera's middle only.
+    """
+    for wall, kept in ((0.33, False), (0.305, True)):
+        mem = ScanMemory(laser_x=0.0)
+        mem.on_odom(0.0, 0.0, 0.0)
+        r = np.full(N, np.inf)
+        r[beam(10)] = 0.3                                        # a lidar point 0.3 m ahead
+        mem.on_scan(0.0, r, 0.0, INC)
+        cam = np.full(N, np.inf)
+        cam[beam(10)] = wall
+        mem.add_camera(0.1, cam, 0.0, INC)
+        d = np.hypot(mem.pts[:, 0], mem.pts[:, 1])
+        assert bool(np.any(np.abs(d - 0.3) < 1e-6)) == kept      # the old point
+        assert np.any(np.abs(d - wall) < 1e-6)                   # the camera's own point
+        assert mem.camera_cleared == (0 if kept else 1)
+
+
+def test_only_the_middle_of_the_camera_image_counts():
+    """At 25-40 deg the camera reads the wall 4.2-4.4 cm short (11-28 / 12-02 field)."""
+    cam = np.full(N, np.inf)
+    cam[beam(20)] = cam[beam(-20)] = 0.3
+    cam[beam(30)] = cam[beam(-35)] = 0.3
+    mem = ScanMemory(laser_x=0.0)
+    mem.on_odom(0.0, 0.0, 0.0)
+    assert mem.add_camera(0.0, cam, 0.0, INC) == 2
+    every = ScanMemory(laser_x=0.0, camera_bearing_deg=None, camera_clear=None)
+    every.on_odom(0.0, 0.0, 0.0)
+    assert every.add_camera(0.0, cam, 0.0, INC) == 4             # before 2026-12-04
 
 
 def test_pose_history_interpolates_and_refuses_gaps():

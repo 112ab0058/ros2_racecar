@@ -20,6 +20,18 @@ The camera (wro2026_camera_c70, camera/wall_scan) sees the black wall bottoms fr
 0.3 m, where the lidar sees them only sometimes (2026-11-13). add_camera stores those
 points like lidar returns, placed with the pose of the car when the frame was taken
 (PoseHistory); after on_scan, filled_by_camera tells which filled beams came from them.
+Since 2026-12-04 the camera also clears, and only its middle counts:
+  camera clear  a remembered point the camera sees the floor beyond (its wall bottom
+            camera_clear or more behind the point, same beam) is dropped. The lidar
+            cannot clear there (no returns from the black walls up close) and its 5 cm
+            clear_margin is wider than the 1-3 cm the wrong points sit inside the wall.
+  camera view  only wall points within camera_bearing_deg of straight ahead are used:
+            against the lidar (same beam, same moment, 11-28 / 12-02 field, 60 000
+            pairs) the camera reads the wall 1.4 cm short in the middle of the image but
+            4.2-4.4 cm short at 25-40 deg.
+Replaying the 18 field runs of 11-28 / 12-02 through the predicted stop: 137 stops with
+the memory before, 108 with camera clearing, 97 with both (the rest: points at the
+car's front corners, 10-18 cm from the lidar, that neither sees when the car stops).
 """
 import collections
 import math
@@ -34,8 +46,13 @@ class ScanMemory:
 
     def __init__(self, laser_x=0.13, remember_range=1.2, fill_range=0.6, keep_time=30.0,
                  keep_dist=1.0, clear_margin=0.05, cell=0.01, point_radius=0.012,
-                 max_points=20000):
-        """Set the rules (see the module docstring); cell = spacing of stored points (m)."""
+                 max_points=20000, camera_clear=0.01, camera_bearing_deg=25.0):
+        """
+        Set the rules (see the module docstring); cell = spacing of stored points (m).
+
+        camera_clear (m) / camera_bearing_deg: see "camera clear" / "camera view"; None =
+        off (the memory before 2026-12-04).
+        """
         if not 0 < fill_range <= remember_range or keep_time <= 0 or keep_dist <= 0:
             raise ValueError('need 0 < fill_range <= remember_range, keep_time, keep_dist > 0')
         self.point_radius = point_radius
@@ -47,6 +64,10 @@ class ScanMemory:
         self.clear_margin = clear_margin
         self.cell = cell
         self.max_points = max_points
+        self.camera_clear = camera_clear
+        self.camera_bearing = (None if camera_bearing_deg is None
+                               else math.radians(camera_bearing_deg))
+        self.camera_cleared = 0          # points the camera cleared so far
         self.pts = np.zeros((0, 2))      # x, y in the odom frame
         self.born = np.zeros(0)          # time the point was stored
         self.born_odo = np.zeros(0)      # driven distance when it was stored
@@ -134,15 +155,29 @@ class ScanMemory:
         """
         Remember the wall points of one camera frame (ranges seen from the lidar).
 
+        First the frame clears the remembered points it sees the floor beyond (camera
+        clear); only beams within camera_bearing_deg of straight ahead are used.
         pose: (x, y, yaw) of base_link in odom when the frame was taken; None = the newest
         pose. Returns how many points were stored (0 before the first pose).
         """
         pose = pose or self.pose
         r = np.asarray(ranges, dtype=float)
+        n = len(r)
         ok = np.isfinite(r) & (r > 0)
+        if self.camera_bearing is not None:
+            bearing = (angle_min + angle_increment * np.arange(n) + math.pi) % (2 * math.pi)
+            ok &= np.abs(bearing - math.pi) <= self.camera_bearing
         if pose is None or not ok.any():
             return 0
         lx, ly, yaw = self._laser_pose(pose)
+        if self.camera_clear is not None and len(self.pts):
+            dx, dy = self.pts[:, 0] - lx, self.pts[:, 1] - ly
+            beam = np.round(((np.arctan2(dy, dx) - yaw - angle_min) / angle_increment) % n
+                            ).astype(int) % n
+            seen = ok[beam] & (np.hypot(dx, dy) < r[beam] - self.camera_clear)
+            if seen.any():
+                self.camera_cleared += int(seen.sum())
+                self._keep(~seen)
         a = angle_min + angle_increment * np.nonzero(ok)[0] + yaw
         self._add(np.stack([lx + r[ok] * np.cos(a), ly + r[ok] * np.sin(a)], axis=1), t, CAMERA)
         return int(ok.sum())

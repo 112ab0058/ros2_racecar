@@ -546,16 +546,20 @@ def test_the_new_left_lock_turns_where_the_old_one_was_blocked(start):
     The same starts with the left full lock of 2026-12-01 (0.362 m): the rule turns.
 
     The rule turns with 2.1 cm (0.39 m) / 1.4 cm (0.45 m, later still) of room and the car
-    never touches (2.2 / 1.4 cm closest), but a remembered camera point of the outer wall
-    about 2 cm inside it latches the stop halfway round (to fix: FIELD_REVIEW 5, wrong
-    remembered points). Until 2026-12-04 the 0.39 m start drove three laps: the car
-    reached the corner pointing 5 deg out, not 13, and its turn passed that point.
+    never touches (2.2 / 1.4 cm closest). 0.39 m: a lap, done. 0.45 m: a remembered point
+    of the outer wall about 2 cm inside it latches the stop halfway round (FIELD_REVIEW 5:
+    a point at the car's front corner that neither the lidar nor the camera sees then).
+    2026-12-04: with the new straight steering (_steer_ahead) the 0.39 m start reached the
+    corner 13 deg out and a remembered camera point 2 cm inside the wall latched it too,
+    until the camera cleared the points it sees the floor beyond (ScanMemory camera_clear).
     """
     kw = {'island': 0.82, 'start': start, 'lat': 0.065, 'partial': True, 'camera': True,
           'cam_max': 0.5}
     ok, why, laps, clear, policy = drive_laps('ccw', **kw)
     assert policy.corners >= 1 and 'turn (room' in policy.events[0][1], policy.events
     assert clear > 0.01
+    if start < 0.4:
+        assert ok, (why, policy.events[:4])
 
 
 def test_blocked_follows_again_when_no_corner_is_ahead():
