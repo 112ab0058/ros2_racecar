@@ -63,6 +63,10 @@ class RuleStart:
         """Return the rule's turn in progress (Driver's predicted stop), none after."""
         return None if self.handed else self.rule.planned_turn()
 
+    def turn_path(self):
+        """Return the rule's predicted rest of the turn (Driver's predicted stop), none after."""
+        return None if self.handed else self.rule.turn_path()
+
     def reset(self):
         """Restart the rule in follow after the phone's 重置 (not after the hand-over)."""
         if not self.handed:

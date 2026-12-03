@@ -5,7 +5,7 @@ Ray (2026-11-20): stop re-tuning corner_ahead; a fixed "lock this far before the
 the inner wall" ignores where the car is in the corridor, its heading, the radius it
 really drives on that side and the steering lag. On 11-20 the same 0.14 m passed ten
 left corners and cut the first right corner: the car turns 0.292 m to the right but
-0.403 m to the left.
+0.403 m to the left (0.362 m since the firmware of 2026-12-01, commanded 0.315 m).
 
 So at every scan near a corner, predict the turn. The path uses only measured physics
 (tools/real/steer_lag.py --steering on the 11-13 / 11-20 bags, 266 command changes):
@@ -15,7 +15,8 @@ So at every scan near a corner, predict the turn. The path uses only measured ph
              + 0.09 s from the lidar measuring to that command (half a 0.1 s turn of the
              lidar, scan_memory_node 0.018 s, bc_node publishing every 0.05 s)
   full lock  driven curvature 2.48 1/m to the left (radius 0.403 m), -3.43 to the right
-             (0.292 m); the 2026-11-20 circles gave 0.394 / 0.293 m
+             (0.292 m); the 2026-11-20 circles gave 0.394 / 0.293 m. 2026-12-02: left
+             2.76 (0.362 m, firmware of 12-01 commanded 0.315 m); right unchanged
   now        the car's curvature now (gyro / speed) and the curvature its current command
              drives (CornerPolicy's table): until the lock acts the steering keeps moving
              to the current command. A car just told to straighten after a right
@@ -51,7 +52,7 @@ FRONT, REAR, HALF_WIDTH, LASER_X = 0.24, 0.031, 0.09, 0.13
 class TurnPredictor:
     """Predicted full-lock turn and its clearance; see the module docstring."""
 
-    def __init__(self, k_full_left=2.48, k_full_right=-3.43, dead=0.27, rate=13.0, speed=0.1,
+    def __init__(self, k_full_left=2.76, k_full_right=-3.43, dead=0.27, rate=13.0, speed=0.1,
                  sweep_deg=90.0, reach=1.2, step=0.02, wait=0.25, wait_step=0.01, margin=0.2):
         """
         Set the measured steering and how the turn is searched.

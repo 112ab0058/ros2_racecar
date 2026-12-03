@@ -2,7 +2,7 @@
 # Orin: AUTONOMOUS DRIVING with a phone dead-man switch. MAKES THE MOTORS TURN.
 #
 #   CONFIRM=YES bash ~/racecar_ws/tools/orin_auto.sh [direction auto] [speed 0.1] [seconds 180] \
-#       [corner_ahead 0.15] [timing ahead] [laps 3] [policy corner]
+#       [corner_ahead 0.15] [timing predict] [laps 3] [policy corner]
 #
 # policy (2026-11-25): corner (default) = Ray's corner technique (corner.py); model = the
 # imitation network ~/r550_map/model.npz (orin_train.sh), or the path of another model file.
@@ -18,9 +18,10 @@
 # start straight, the start point at most 5 cm ahead) and stays stopped; 0 = no lap limit
 # (the time limit still ends the run). 3 laps at 0.10 m/s take about 150 s.
 #
-# timing: ahead (default, the field runs until 2026-11-20) = full lock when the inner wall
-# ends corner_ahead m ahead; predict = the predicted turn (wro2026_imitation turn_predict.py,
-# replayed and simulated 2026-11-23, not driven yet); corner_ahead is then not used.
+# timing: predict (default since 2026-12-02; on the field since 11-26) = the predicted turn
+# (wro2026_imitation turn_predict.py), corner_ahead not used; ahead (the field runs until
+# 2026-11-20) = full lock when the inner wall ends corner_ahead m ahead: only for replays,
+# the launcher no longer offers it (12-02: a run started with it by mistake).
 #
 # direction: auto (default) = at the first corner the side whose wall ends is the inside,
 # every corner turns that way; ccw = always left, cw = always right. On the field pass
@@ -78,7 +79,7 @@ RUN_TIME="${3:-180}"
 # 0.15: with the lidar corrected by 3.6 cm (11-19), replaying 11-13 run 3 (ccw, 0.17 then,
 # 11 corners without a stop) locks at the same places: mean +0.1 cm, -2..+3 cm per corner.
 CORNER_AHEAD="${4:-0.15}"
-TIMING="${5:-ahead}"
+TIMING="${5:-predict}"
 LAPS="${6:-3}"
 POLICY="${7:-corner}"
 OUT="$HOME/r550_map/$(date +%Y%m%d_%H%M%S)_auto"

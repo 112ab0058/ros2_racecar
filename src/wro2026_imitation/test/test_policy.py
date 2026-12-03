@@ -228,6 +228,58 @@ def test_network_full_lock_drives_the_full_lock_radius():
     assert (vx, wz) == pytest.approx((0.1, 0.1 / 0.35))
 
 
+def test_left_full_lock_has_its_own_radius():
+    """Firmware of 2026-12-01: left full lock down to 0.315 m, right still 0.35 m."""
+    from wro2026_imitation.features import FULL_RIGHT
+    for label, want in ((FULL_LEFT, 0.1 / 0.315), (FULL_RIGHT, -0.1 / 0.35)):
+        d = Driver(lambda x, label=label: (label, None), 0.1, 0.5, full_turn_radius=0.35,
+                   full_turn_radius_left=0.315)
+        d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
+        vx, wz, decision, reason = d.command(0.05)
+        assert (decision, reason) == (label, OK)
+        assert (vx, wz) == pytest.approx((0.1, want))
+
+
+class _TurningLeft:
+    """A policy in the middle of a left corner turn (planned_turn), with or without its path."""
+
+    takes_ranges = True
+
+    def __init__(self, path):
+        self.path = path
+
+    def __call__(self, ranges, angle_min, angle_increment):
+        return FULL_LEFT, None
+
+    def on_odom(self, x, y, yaw, vx=None, wz=None):
+        pass
+
+    def planned_turn(self):
+        return 1.0, math.radians(80.0)
+
+
+def test_predicted_stop_checks_the_policys_own_turn_path():
+    """
+    While turning, the stop checks the policy's predicted turn (turn_path), not its own.
+
+    2026-12-02: the stop's own path counted an older full lock as acting, turned 2.7 cm
+    early and latched a corner the rule had found 3.6 cm of room for. A point front-left
+    that a full left lock sweeps through (base_link 0.30, 0.20 m) latches with the stop's
+    own path; with the policy saying "straight on for 0.3 m" it does not.
+    """
+    r = put(math.degrees(math.atan2(0.20, 0.30 - 0.13)), math.hypot(0.30 - 0.13, 0.20))
+
+    straight = _TurningLeft(None)
+    s = np.linspace(0.0, 0.3, 16)
+    straight.turn_path = lambda: np.column_stack([s, np.zeros_like(s), np.zeros_like(s)])
+    own = _TurningLeft(None)                  # no turn_path: the stop's own left lock
+    for policy, latched in ((straight, False), (own, True)):
+        d = Driver(policy, 0.1, 0.5, stop_margin=0.0, predict=True)
+        d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
+        d.on_scan(0.0, r, 0.0, INC)
+        assert d.latched == latched
+
+
 def test_reset_unlatches_only_when_the_newest_scan_is_clear():
     """The phone's 重置: refused while something is still too close or the scan is old."""
     d = Driver(always(STRAIGHT), 0.1, 0.5)

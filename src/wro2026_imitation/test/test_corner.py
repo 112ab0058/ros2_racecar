@@ -3,15 +3,20 @@ import math
 
 import numpy as np
 import pytest
-from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, FOLLOW, FULL_LEFT,
-                                      FULL_RIGHT, HOLD, REWAIT, STOP as CORNER_STOP, TURN)
+from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, DRIVEN_1125, FOLLOW,
+                                      FULL_LEFT, FULL_RIGHT, HOLD, REWAIT,
+                                      STOP as CORNER_STOP, TURN)
 from wro2026_imitation.features import LEFT, RIGHT, STRAIGHT
-from wro2026_imitation.field_sim import (camera as camera_view, Car, Field, lidar,
-                                         rect_field, wro_field)
+from wro2026_imitation.field_sim import (camera as camera_view, Car, DRIVEN_CMD_1125,
+                                         DRIVEN_CURV_1125, Field, lidar, rect_field, wro_field)
 from wro2026_imitation.policy import Driver, NO_ODOM, OK, STOP
 from wro2026_lidar_n10p.scan_memory import ScanMemory
 
 INC = 2.0 * math.pi / 480
+# the car before the firmware of 2026-12-01 (left full lock 0.35 m commanded, 0.403 m
+# driven) and its rule table: the demonstrations of its limits keep it
+OLD_CAR = {'car': {'driven': DRIVEN_CURV_1125, 'driven_cmd': DRIVEN_CMD_1125},
+           'driven': DRIVEN_1125}
 
 
 def start_pose(direction, island=0.80, start=0.05, lat=0.0, head=0.0):
@@ -32,7 +37,8 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
     """
     Drive the corner policy around the field; return (ok, why, laps, min clearance, policy).
 
-    car: Car keyword arguments (default: the measured car, 0.403 m left / 0.292 m right);
+    car: Car keyword arguments (default: the measured car, 0.362 m left / 0.292 m right
+    since the firmware of 2026-12-01; DRIVEN_CURV_1125 / DRIVEN_CMD_1125 the 0.403 m one);
     start, lat, head: start pose (start_pose); cam_max: the camera's max_range (m);
     policy_kw: CornerPolicy keyword arguments. predict: orin_auto.sh since 2026-11-26
     (stop when the path ahead touches, margins 0); else the outline + 2 cm rule.
@@ -47,7 +53,8 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
     car = Car(*pose, **(car or {}))
     policy = CornerPolicy(policy_direction or direction, **policy_kw)
     driver = Driver(policy, 0.1, 0.5, stop_margin=0.0 if predict else 0.02,
-                    full_turn_radius=0.35, predict=predict)
+                    full_turn_radius=0.35, full_turn_radius_left=0.315, predict=predict,
+                    driven=policy_kw.get('driven'))
     mem = ScanMemory()
     rng = np.random.default_rng(seed)
     dt, t, vx, wz, turned, last, clear = 0.02, 0.0, 0.0, 0.0, 0.0, car.yaw, 9.0
@@ -322,9 +329,10 @@ def test_one_corner_ahead_cannot_serve_both_ways(ahead):
     seen differently there). timing 'predict' passes both (next test). 2026-11-30 (the
     wall line from the points up to 0.6 m ahead): ccw 0.08 and 0.12-0.16, cw 0.04-0.08,
     0.08 both ways by mm (0.003-0.018 m); 0.10 ccw latched on one of three seeds at 2 mm.
-    Tested with the field's 0.14.
+    Tested with the field's 0.14. The car of then (OLD_CAR).
     """
-    passed = [drive_laps(d, timing='ahead', corner_ahead=ahead)[0] for d in ('ccw', 'cw')]
+    passed = [drive_laps(d, timing='ahead', corner_ahead=ahead, **OLD_CAR)[0]
+              for d in ('ccw', 'cw')]
     assert passed == ([True, False] if ahead > 0.07 else [False, True])
 
 
@@ -432,9 +440,10 @@ def test_late_start_drives_the_corners(direction, start):
     assert ok, (why, laps, policy.events[:3])
     assert clear > 0.01
     ok, why, *_ = drive_laps(direction, start=start, partial=True, camera=True, cam_max=0.5,
-                             crossing=False)
+                             crossing=False, **OLD_CAR)
     # 2026-11-30: the wall line from the points up to 0.6 m ahead finds the cw end at
-    # 0.56 m without crossing_end too (closest 3 mm); ccw (the 11-24 failures) still not
+    # 0.56 m without crossing_end too (closest 3 mm); ccw (the 11-24 failures) still not.
+    # The car of then (OLD_CAR); the 0.362 m left lock also passes ccw 0.56 without it.
     assert not ok or (direction, start) == ('cw', 0.56)
 
 
@@ -476,10 +485,11 @@ def test_a_turn_that_cannot_fit_stops_instead_of_hitting(start):
 
     No full lock fits (room 0.006-0.007 m): the rule stops (blocked) before the turn,
     counts no corner, and touches nothing; turning anyway (min_room < 0, the rule before)
-    latches too_close.
+    latches too_close. The car of then (OLD_CAR, left full lock 0.403 m); the new one:
+    next test.
     """
     kw = {'island': 0.82, 'start': start, 'lat': 0.065, 'partial': True, 'camera': True,
-          'cam_max': 0.5}
+          'cam_max': 0.5, **OLD_CAR}
     ok, why, laps, clear, policy = drive_laps('ccw', **kw)
     assert (ok, why, policy.state, policy.corners) == (False, OK, BLOCKED, 0), policy.events
     assert clear > 0.03 and 'does not fit' in policy.events[-1][1]
@@ -487,6 +497,25 @@ def test_a_turn_that_cannot_fit_stops_instead_of_hitting(start):
     # turning anyway touches (before 2026-11-30) or passes with less than min_room (3 mm
     # since the wall line from the points up to 0.6 m ahead): no margin either way
     assert (ok, why) == (False, 'too_close') or (ok and clear < 0.01)
+
+
+@pytest.mark.parametrize('start', [0.39, 0.45])
+def test_the_new_left_lock_turns_where_the_old_one_was_blocked(start):
+    """
+    The same starts with the left full lock of 2026-12-01 (0.362 m): the rule turns.
+
+    0.39 m: three laps, done. 0.45 m (later still, 4 cm from the island): the rule turns
+    with 1.6 cm of room and the car never touches (1.5 cm closest), but a remembered
+    camera point of the outer wall 1.7 cm off latches the stop halfway round (to fix:
+    FIELD_REVIEW 5, wrong remembered points; 2026-12-03).
+    """
+    kw = {'island': 0.82, 'start': start, 'lat': 0.065, 'partial': True, 'camera': True,
+          'cam_max': 0.5}
+    ok, why, laps, clear, policy = drive_laps('ccw', **kw)
+    assert policy.corners >= 1 and 'turn (room' in policy.events[0][1], policy.events
+    assert clear > 0.01
+    if start < 0.4:
+        assert ok, (why, policy.events[:4])
 
 
 def test_blocked_follows_again_when_no_corner_is_ahead():
@@ -536,6 +565,17 @@ def turning_cw():
     policy.last_label = FULL_RIGHT
     policy.sent = [(0.0, FULL_RIGHT)]
     return policy
+
+
+def test_turn_path_is_the_rules_own_prediction_while_turning():
+    """turn_path(): the rest of the turn as the rule predicts it (Driver's predicted stop)."""
+    following = CornerPolicy('cw')
+    following.on_odom(0.0, 0.0, 0.0)
+    assert following.turn_path() is None                 # not turning a corner
+    p = turning_cw().turn_path()
+    assert p[0].tolist() == [0.0, 0.0, 0.0]
+    assert -math.radians(85.0) < p[-1][2] < -math.radians(75.0)    # right, to turn_deg
+    assert p[-1][1] < -0.2                                         # well round to the right
 
 
 @pytest.mark.parametrize('end, state', [(0.30, REWAIT), (0.25, REWAIT), (0.20, TURN),

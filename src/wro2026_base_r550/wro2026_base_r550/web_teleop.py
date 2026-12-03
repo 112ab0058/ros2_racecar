@@ -19,7 +19,8 @@ through ROS and base_node, so its limits and timeouts apply and the bag gets
              drives with the commands of the autonomous policy (bc_node); let go and
              it stops. The policy never reaches /cmd_vel by itself: this is its
              dead-man switch. Its commands older than auto_timeout count as stop, and
-             they are clamped to 0..max_speed and a radius of at least 0.35 m.
+             they are clamped to 0..max_speed and a radius of at least 0.315 m to
+             the left, 0.35 m to the right (the firmware's full locks, 2026-12-01).
              重置 (shown while the policy says 鎖住): asks the policy to unlatch its
              too-close stop; bc_node does it only if the newest scan is clear, so first
              drive away from the wall with the keys. It never drives by itself.
@@ -56,7 +57,10 @@ AUTO = 'auto'
 NAMES = {'straight': '直走', 'left': '左轉', 'right': '右轉', 'full_left': '左滿舵',
          'full_right': '右滿舵', 'back': '後退', 'back_left': '左後退',
          'back_right': '右後退', AUTO: '自動', None: '停'}
-MIN_TURN_RADIUS = 0.35   # m, firmware MINI_AKM_MIN_TURN_RADIUS (= full lock)
+MIN_TURN_RADIUS = 0.35   # m, firmware MINI_AKM_MIN_TURN_RADIUS (= right full lock)
+# m, firmware MINI_AKM_MIN_TURN_RADIUS_LEFT (2026-12-01 build): left full lock, 0.362 m
+# driven on the floor (0.35 m drove 0.399 m there), 2026-12-02
+FULL_LEFT_RADIUS = 0.315
 MAX_SPEED = 0.15         # m/s, same limit as orin_map.sh
 SPEED_STEP = 0.05        # m/s per +/- press
 MIN_SPEED = 0.05
@@ -109,8 +113,7 @@ class WebTeleop:
         if cmd is None or t - cmd[0] > self.auto_timeout:
             return 0.0, 0.0
         vx = min(max(cmd[1], 0.0), self.max_speed)       # forward only, at most max_speed
-        limit = vx / MIN_TURN_RADIUS
-        return vx, max(-limit, min(limit, cmd[2]))
+        return vx, max(-vx / MIN_TURN_RADIUS, min(vx / FULL_LEFT_RADIUS, cmd[2]))
 
     def change_speed(self, steps):
         """Change the forward speed by steps * SPEED_STEP, within MIN_SPEED..max_speed."""
@@ -135,7 +138,10 @@ class WebTeleop:
             return self.auto_command(t)
         direction, steer, full = ACTIONS[action]
         vx = self.speed if direction > 0 else -min(self.back_speed, self.speed)
-        radius = MIN_TURN_RADIUS if full else self.turn_radius
+        if full:                                         # full lock: each side's least
+            radius = FULL_LEFT_RADIUS if steer * direction > 0 else MIN_TURN_RADIUS
+        else:
+            radius = self.turn_radius
         return vx, steer * vx / radius
 
 

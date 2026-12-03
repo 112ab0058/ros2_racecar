@@ -15,11 +15,12 @@ confirmation orin_auto.sh asks for (CONFIRM=YES). The car still moves only while
 drive page's 自動 button is held, and every limit of orin_auto.sh stays (0.10 m/s,
 cmd_timeout 0.3 s, run time, the too-close latch). Speed is fixed at 0.10 m/s here.
 
-Two switches pick the modes (2026-11-24, Ray: every new mode must switch back to the tested
+Switches pick the modes (2026-11-24, Ray: every new mode must switch back to the tested
 one with one tap): 方向 自動判斷 (one start button, direction auto) / 手動選 (逆時針 and
-順時針 buttons), and 打滿時機 預測式 (timing predict) / 固定距離 (corner_ahead). The phone
-remembers the last choice (localStorage); the first default is the tested pair, 手動選 +
-固定距離.
+順時針 buttons). The phone remembers the last choice (localStorage). Full lock is always
+timed by the prediction (timing predict, on the field since 2026-11-26): the 打滿時機
+switch with 固定距離 (corner_ahead) was removed on 2026-12-02 after a run started with it by
+mistake (the phone had kept that choice) and latched at every right corner.
 
 Imitation learning (2026-11-25): a third switch 駕駛 picks 規則 (the corner technique, the
 default) or 網路 (the network ~/r550_map/model.npz drives: orin_auto.sh policy model; one
@@ -362,7 +363,7 @@ class Launcher:
             self.training = Training()
             return None
 
-    def start(self, direction, seconds, ahead, timing='ahead', laps=3, policy='corner'):
+    def start(self, direction, seconds, ahead, timing='predict', laps=3, policy='corner'):
         with self.lock:
             if self.run is not None and self.run.alive():
                 return '已經在跑了'
@@ -422,10 +423,6 @@ color:#fff}.hint{font-size:13px;color:#8a5a00;margin:2px 0 4px}[hidden]{display:
 <button id="dir_auto" onclick="setMode('dir', 'auto')">自動判斷</button>
 <button id="dir_hand" onclick="setMode('dir', 'hand')">手動選</button></div>
 <div class="hint" id="dir_hint" hidden>自動判斷還沒在場地驗證過；選錯就按停止，切回「手動選」</div></div>
-<div class="mode"><div>打滿時機</div><div class="seg">
-<button id="timing_predict" onclick="setMode('timing', 'predict')">預測式</button>
-<button id="timing_ahead" onclick="setMode('timing', 'ahead')">固定距離</button></div>
-<div class="hint" id="timing_hint" hidden>預測式還沒在地上跑過；不對就按停止，切回「固定距離」</div></div>
 </div>
 <div class="hint">放車：整台車在任一段直道裡、車頭朝要跑的方向（照 WRO 規則）。逆時針時，直道後半段不要貼著島放，也不要車頭朝外牆。</div>
 <button class="go" id="go_auto" onclick="go('auto')">開始（自動判斷方向）</button>
@@ -435,7 +432,6 @@ color:#fff}.hint{font-size:13px;color:#8a5a00;margin:2px 0 4px}[hidden]{display:
 <details><summary>設定</summary>
 <label>時間（秒，10–600；3 圈約 150 秒）<input id="secs" type="number" value="180"></label>
 <label>圈數（跑完停在起點；0＝不停）<input id="laps" type="number" min="0" max="10" value="3"></label>
-<label>corner_ahead（m，固定距離才用）<input id="ahead" type="number" step="0.01" value="0.15"></label>
 </details></div>
 <div class="card"><button class="stop" onclick="stopRun()">停止</button>
 <div>停止 = 讓程式正常結束（存地圖、關掉全部）。緊急時直接關 Motor 開關。</div></div>
@@ -483,7 +479,7 @@ async function tick() {
 }
 // mode switches: the phone remembers them; first default = the tested pair
 const DIR_NAMES = {auto: '自動判斷方向', ccw: '逆時針', cw: '順時針'};
-const mode = {dir: 'hand', timing: 'ahead', pol: 'corner'};
+const mode = {dir: 'hand', pol: 'corner'};
 function load(key, ok) {
   try { const v = localStorage.getItem('r550_' + key); if (ok.includes(v)) mode[key] = v; }
   catch (e) {}
@@ -496,8 +492,6 @@ function setMode(key, value) {
 function show() {
   for (const v of ['auto', 'hand']) document.getElementById('dir_' + v).className =
     mode.dir == v ? 'on' : '';
-  for (const v of ['predict', 'ahead']) document.getElementById('timing_' + v).className =
-    mode.timing == v ? 'on' : '';
   for (const v of ['corner', 'model']) document.getElementById('pol_' + v).className =
     mode.pol == v ? 'on' : '';
   const net = mode.pol == 'model';
@@ -505,22 +499,19 @@ function show() {
   document.getElementById('model').hidden = !net;
   document.getElementById('rule_modes').hidden = net;
   document.getElementById('dir_hint').hidden = mode.dir != 'auto';
-  document.getElementById('timing_hint').hidden = mode.timing != 'predict';
   document.getElementById('go_auto').hidden = net || mode.dir != 'auto';
   document.getElementById('go_ccw').hidden = net || mode.dir == 'auto';
   document.getElementById('go_cw').hidden = net || mode.dir == 'auto';
   document.getElementById('go_model').hidden = !net;
 }
-load('dir', ['auto', 'hand']); load('timing', ['predict', 'ahead']);
+load('dir', ['auto', 'hand']);
 load('pol', ['corner', 'model']); show();
 async function go(dir) {
-  const secs = document.getElementById('secs').value, ahead = document.getElementById('ahead').value;
-  const timing = mode.timing, laps = document.getElementById('laps').value, pol = mode.pol;
+  const secs = document.getElementById('secs').value, ahead = '0.15';
+  const timing = 'predict', laps = document.getElementById('laps').value, pol = mode.pol;
   const what = pol == 'model' ? '網路駕駛 ' + secs + ' 秒，0.10 m/s，起跑和第一個彎由規則開（' +
-    (timing == 'predict' ? '預測式打滿' : '固定距離打滿 ' + ahead + ' m') +
-    '，自動判斷方向），之後網路，不數圈（時間到才停）' :
-    DIR_NAMES[dir] + ' ' + secs + ' 秒，0.10 m/s，' +
-    (timing == 'predict' ? '預測式打滿' : '固定距離打滿 ' + ahead + ' m') + '，' +
+    '預測式打滿，自動判斷方向），之後網路，不數圈（時間到才停）' :
+    DIR_NAMES[dir] + ' ' + secs + ' 秒，0.10 m/s，預測式打滿，' +
     (laps > 0 ? laps + ' 圈後停在起點' : '不限圈數');
   if (!confirm(what + '。\\n' +
       '有人在 Motor 開關旁、周圍淨空？\\n車子只在按住「自動」時會動。')) return;
@@ -597,7 +588,7 @@ def make_handler(app):
                     direction = q['dir']
                     seconds = int(q.get('secs', 120))
                     ahead = float(q.get('ahead', 0.15))
-                    timing = q.get('timing', 'ahead')
+                    timing = q.get('timing', 'predict')
                     laps = int(q.get('laps', 3))
                     policy = q.get('policy', 'corner')
                 except (KeyError, ValueError):

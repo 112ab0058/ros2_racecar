@@ -93,7 +93,8 @@ def run(direction, policy, laps, start, lat, head, seed, record=False, nudge=0.0
     """Drive; return (ok, why, laps done, min clearance, X, Y)."""
     field = Field(ISLAND + 2.0 * CORRIDOR, ISLAND)
     car = Car(*start_pose(direction, start, lat, head))
-    driver = Driver(policy, 0.1, 0.5, stop_margin=0.02, full_turn_radius=0.35)
+    driver = Driver(policy, 0.1, 0.5, stop_margin=0.02, full_turn_radius=0.35,
+                    full_turn_radius_left=0.315)
     mem = ScanMemory()
     rng = np.random.default_rng(seed)
     dt, t, vx, wz, turned, last, clear = 0.02, 0.0, 0.0, 0.0, 0.0, car.yaw, 9.0

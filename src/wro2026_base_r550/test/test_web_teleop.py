@@ -14,7 +14,7 @@ def test_nothing_pressed_is_stop():
 
 @pytest.mark.parametrize('action, expected', [
     ('straight', (0.1, 0.0)), ('left', (0.1, 0.2)), ('right', (0.1, -0.2)),
-    ('full_left', (0.1, 0.1 / 0.35)), ('full_right', (0.1, -0.1 / 0.35)),
+    ('full_left', (0.1, 0.1 / 0.315)), ('full_right', (0.1, -0.1 / 0.35)),   # firmware 12-01
     ('back', (-0.08, 0.0)),
     ('back_left', (-0.08, -0.16)), ('back_right', (-0.08, 0.16)),   # wheels left, reversing
     ('stop', (0.0, 0.0)), ('spin', (0.0, 0.0))])
@@ -68,7 +68,7 @@ def test_auto_passes_the_policy_only_while_held_and_fresh():
 @pytest.mark.parametrize('cmd, expected', [
     ((0.3, 0.0), (0.1, 0.0)),                               # never above max_speed
     ((-0.1, 0.0), (0.0, 0.0)),                              # never backwards
-    ((0.1, 1.0), (0.1, 0.1 / 0.35)),                        # never tighter than full lock
+    ((0.1, 1.0), (0.1, 0.1 / 0.315)),                       # never tighter than full lock
     ((0.1, -1.0), (0.1, -0.1 / 0.35)),
     ((0.0, 0.5), (0.0, 0.0))])                              # never turning on the spot
 def test_auto_commands_are_clamped(cmd, expected):

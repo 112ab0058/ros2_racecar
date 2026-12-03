@@ -108,12 +108,16 @@ REWAIT, HOLD = 'rewait', 'hold'
 ISLAND_ACROSS = 0.06
 
 # Curvature (1/m, + = left) the R550 really drives for each decision, with bc_node's
-# turn_radius 0.5 m and full_turn_radius 0.35 m at 0.1 m/s: steady gyro z / speed while
-# the command was held >= 0.6 s, median over the 11-13 / 11-20 field bags
+# turn_radius 0.5 m and full lock (full_turn_radius) at 0.1 m/s: steady gyro z / speed
+# while the command was held >= 0.6 s, median over the 11-13 / 11-20 field bags
 # (tools/real/steer_lag.py --steering). The steering is not symmetric: the same small
-# turn drives 0.496 m to the left but 0.373 m to the right, full lock 0.403 / 0.292 m,
-# and "straight" drifts slightly left (7.5 m radius).
-DRIVEN = {STRAIGHT: 0.13, LEFT: 2.02, RIGHT: -2.68, FULL_LEFT: 2.48, FULL_RIGHT: -3.43}
+# turn drives 0.496 m to the left but 0.373 m to the right, and "straight" drifts slightly
+# left (7.5 m radius). Full lock: right 0.35 m commanded drives 0.292 m; left, since the
+# firmware of 2026-12-01 (left down to 0.315 m), 0.315 m commanded drives 0.362 m
+# (2026-12-02 floor circles, tools/real/orin_floor_turns.sh: 0.363 / 0.361 m; the old
+# 0.35 m drove 0.399 m there, 0.403 m on the field before, DRIVEN_1125).
+DRIVEN = {STRAIGHT: 0.13, LEFT: 2.02, RIGHT: -2.68, FULL_LEFT: 2.76, FULL_RIGHT: -3.43}
+DRIVEN_1125 = {**DRIVEN, FULL_LEFT: 2.48}           # left full lock 0.35 m (until 12-02)
 
 
 def _wrap(a):
@@ -767,29 +771,63 @@ class CornerPolicy:
         turned = abs(_wrap(self.pose[2] - self.mark_yaw))
         return self.sign, max(self.turn_rad - turned, 0.0)
 
+    def turn_path(self):
+        """
+        Return the rear-axle poses (n, 3, base_link) of the rest of the turn, else None.
+
+        While turning a corner (state turn): the same prediction the rule turns with (its
+        steering now, the commands it sent, this side's driven radius, the steering lag),
+        to the end of the turn (turn_deg). Driver's predicted stop checks this path, so
+        the stop and the turn decision cannot disagree about where the car goes. On the
+        2026-12-02 field the stop built its own path from its own command list: an older
+        full lock, sent before the car had stopped and its wheels gone straight, still
+        counted as acting, so that path turned about 2.7 cm (the steering's dead distance)
+        early and latched a first corner the rule had found 3.6 cm of room for.
+        """
+        plan = self.planned_turn()
+        if plan is None or self.predictor is None:
+            return None
+        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent] or None
+        return self.predictor.path(self.sign, self.curvature(), self.driven[self.last_label],
+                                   0.0, queued, plan[1])
+
     def _turn_inputs(self, r, angles):
-        """Points (base_link), steering now and the rest of the turn, for the predictor."""
+        """
+        Points (base_link) with the island mask, steering now and the rest of the turn.
+
+        The same points and island as the turn decision (_predict): the kept island's
+        points join the scan, and island_mask tells which points are the island. Without
+        the mask the predictor guesses the side of a contact from where the point lies:
+        the island's short end, right ahead of the bumper once the car points into it,
+        then counted as the wall ahead (too late, keep turning) instead of the island
+        (too early, drive on first). 2026-12-02: the start corner locked with the island
+        end found from the beams past it; turning, the car saw the end 1-2 cm nearer,
+        kept turning and the stop latched.
+        """
         ok = np.isfinite(r)
         rr = np.where(ok, r, 0.0)
         px = np.where(ok, rr * np.cos(angles) + LASER_X, np.nan)
         py = np.where(ok, rr * np.sin(angles), np.nan)
+        ix, iy = self.island_points()
+        px, py = np.concatenate([px, ix]), np.concatenate([py, iy])
         queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent] or None
         turned = abs(_wrap(self.pose[2] - self.mark_yaw)) if self.pose else 0.0
         sweep = max(self.predictor.sweep - turned, math.radians(5.0))
-        return px, py, self.curvature(), self.driven[self.last_label], queued, sweep
+        return (px, py, self.island_mask(px, py), self.curvature(),
+                self.driven[self.last_label], queued, sweep)
 
     def _too_early(self, r, angles):
         """Return the room if the rest of the turn touches the inner side first (turning)."""
-        px, py, k0, k_cmd, queued, sweep = self._turn_inputs(r, angles)
+        px, py, island, k0, k_cmd, queued, sweep = self._turn_inputs(r, angles)
         room, inner = self.predictor._curves(self.sign, px, py, k0, k_cmd, [0.0], queued,
-                                             None, sweep)
+                                             island, sweep)
         return float(room[0]) if room[0] < 0.0 and inner[0] else None
 
     def _rewait(self, r, angles):
         """State rewait / hold: STRAIGHT, STOP, or None when the turn goes on (state turn)."""
-        px, py, k0, k_cmd, queued, sweep = self._turn_inputs(r, angles)
+        px, py, island, k0, k_cmd, queued, sweep = self._turn_inputs(r, angles)
         lock, now, later, _ = self.predictor.ready(self.sign, px, py, k0, k_cmd, queued,
-                                                   None, sweep)
+                                                   island, sweep, corner=self._island_now())
         if lock and now >= self.min_room:
             self._enter(TURN, ' (resumed: room %.3f m)' % now, resume=True)
             return None

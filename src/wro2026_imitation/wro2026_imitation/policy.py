@@ -346,9 +346,13 @@ class Driver:
 
     def __init__(self, decide, speed, turn_radius, stop_margin=0.04, scan_timeout=0.3,
                  full_turn_radius=None, memory_margin=0.0, predict=False, horizon=0.05,
-                 driven=None):
+                 driven=None, full_turn_radius_left=None):
         """
-        full_turn_radius: radius of FULL_LEFT / FULL_RIGHT (default: turn_radius).
+        Set the speed (m/s), the commanded turn radii (m) and the stop rules.
+
+        full_turn_radius: commanded radius of FULL_RIGHT, and of FULL_LEFT unless
+        full_turn_radius_left is given (default: turn_radius). The firmware of 2026-12-01
+        lets left turns go down to 0.315 m, right turns 0.35 m (floor: 0.362 / 0.292 m).
 
         memory_margin: stop margin for remembered points (on_scan's remembered mask).
 
@@ -358,7 +362,9 @@ class Driver:
         horizon: how far that path goes when no turn is in progress (m).
         """
         full_turn_radius = full_turn_radius or turn_radius
-        if (speed <= 0 or turn_radius <= 0 or full_turn_radius <= 0 or stop_margin < 0
+        full_turn_radius_left = full_turn_radius_left or full_turn_radius
+        if (speed <= 0 or turn_radius <= 0 or full_turn_radius <= 0
+                or full_turn_radius_left <= 0 or stop_margin < 0
                 or memory_margin < 0 or scan_timeout <= 0):
             raise ValueError('speed, turn radii, scan_timeout must be > 0, margins >= 0')
         self.memory_margin = memory_margin
@@ -370,6 +376,7 @@ class Driver:
         self.speed = speed
         self.wz = speed / turn_radius
         self.full_wz = speed / full_turn_radius
+        self.full_wz_left = speed / full_turn_radius_left
         self.stop_margin = stop_margin
         self.scan_timeout = scan_timeout
         self.needs_odom = hasattr(decide, 'on_odom')
@@ -378,9 +385,11 @@ class Driver:
         self.label, self.probs = STOP, None
         self.reason = NO_SCAN
         self.latched = False
-        self.predictor = TurnPredictor(speed=speed) if predict else None
-        self.horizon = horizon
         self.driven = dict(DRIVEN if driven is None else driven)
+        # the same driven full-lock curvatures as the corner rule's predictor
+        self.predictor = (TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
+                                        speed=speed) if predict else None)
+        self.horizon = horizon
         self.odo = 0.0              # driven distance (m, odometry)
         self.xy = None
         self.k_now = 0.0            # curvature the car drives (1/m, odometry twist)
@@ -408,8 +417,11 @@ class Driver:
 
         The path the commands already sent drive (TurnPredictor.drive_on): at least
         horizon m, and while the policy turns a corner (planned_turn() -> (sign, heading
-        still to turn, rad)) the rest of that turn. Latched: horizon only (after 重置 the
-        corner rule follows again). Last command STOP (not driving): where it is now.
+        still to turn, rad)) the rest of that turn: the policy's own predicted turn
+        (turn_path(), the corner rule's), so the stop and the turn decision agree on the
+        path (2026-12-02); a policy without one: drive_on to the end of the turn. Latched:
+        horizon only (after 重置 the corner rule follows again). Last command STOP (not
+        driving): where it is now.
         """
         a = angle_min + angle_increment * np.arange(len(r))
         ok = np.isfinite(r)
@@ -421,8 +433,13 @@ class Driver:
         queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent if lab != STOP]
         plan = None if self.latched else getattr(self.decide, 'planned_turn', lambda: None)()
         sign, sweep = plan if plan else (0.0, None)
-        poses = self.predictor.drive_on(self.k_now, queued=queued, length=self.horizon,
-                                        sign=sign, sweep=sweep)
+        poses = None
+        if plan:
+            turn_path = getattr(self.decide, 'turn_path', None)
+            poses = turn_path() if turn_path is not None else None
+        if poses is None or len(poses) < 2:
+            poses = self.predictor.drive_on(self.k_now, queued=queued, length=self.horizon,
+                                            sign=sign, sweep=sweep)
         return self.predictor.gaps(px, py, poses)
 
     def _sent(self, label):
@@ -540,5 +557,5 @@ class Driver:
         if self.label == STOP:              # the policy itself stops (corner: laps done)
             return 0.0, 0.0, STOP, OK
         wz = {LEFT: self.wz, STRAIGHT: 0.0, RIGHT: -self.wz,
-              FULL_LEFT: self.full_wz, FULL_RIGHT: -self.full_wz}[self.label]
+              FULL_LEFT: self.full_wz_left, FULL_RIGHT: -self.full_wz}[self.label]
         return self.speed, wz, self.label, OK

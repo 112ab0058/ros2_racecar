@@ -79,8 +79,9 @@ PARAMETERS = [
     ('speed', 0.0, 'm/s; 0 = speed of the recordings (model) or 0.1 (center)'),
     ('turn_radius', 0.0, 'm; 0 = radius of the recordings (model) or 0.5 (center)'),
     ('max_speed', 0.15, 'refuse to start above this speed (m/s)'),
-    ('min_turn_radius', 0.35, 'refuse to start below this commanded radius (m), as orin_map.sh; '
-                              '0.35 = full steering lock, 0.40 m driven (2026-11-10)'),
+    ('min_turn_radius', 0.315, 'refuse to start below this commanded radius (m); the '
+                               'firmware of 2026-12-01: left full lock 0.315 m (0.362 m driven), '
+                               'right 0.35 m (0.292 m driven)'),
     ('stop_margin', 0.04, 'stop (latched until the phone 重置 finds a clear scan) when a '
                           'lidar point is this close to the car (m)'),
     ('memory_marks', False, 'true = the scan is scan_memory_node output: intensity 1 or 2 marks '
@@ -97,17 +98,20 @@ PARAMETERS = [
     ('side_margin', 0.05, 'center: steer when one side is this much closer (m)'),
     ('direction', 'ccw', "corner: 'ccw' turns left at corners, 'cw' right, 'auto' = the "
                          'side whose wall ends first at the first corner'),
-    ('timing', 'ahead', "corner: when to go full lock: 'ahead' = corner_ahead (the field "
-                        "runs until 2026-11-20), 'predict' = predicted turn (turn_predict.py; "
-                        'replayed and simulated 2026-11-23, not driven yet)'),
+    ('timing', 'predict', "corner: when to go full lock: 'predict' = predicted turn "
+                          "(turn_predict.py; the field since 2026-11-26), 'ahead' = "
+                          'corner_ahead (the field runs until 2026-11-20; replays only)'),
     ('corner_ahead', 0.11, "corner, timing 'ahead': full lock when the inner wall ends this "
                            'far ahead (m)'),
     ('laps', 0, 'corner: after this many laps (4 corners each) stop at the start for good; '
                 '0 = never'),
     ('entry_offset', 0.05, 'corner: before a corner aim this far towards the outer wall (m)'),
     ('turn_deg', 80.0, 'corner: full lock until the heading changed this much (deg)'),
-    ('full_turn_radius', 0.35, 'radius of full lock (m), >= min_turn_radius; policy model '
-                               'uses the radius of the recordings when the model has it'),
+    ('full_turn_radius', 0.35, 'radius of right full lock (m), >= min_turn_radius; policy '
+                               'model uses the radius of the recordings when the model has it'),
+    ('full_turn_radius_left', 0.315, 'radius of left full lock (m), >= min_turn_radius; 0 = '
+                                     'full_turn_radius. 2026-12-02 floor: 0.315 m commanded '
+                                     'drives 0.362 m (0.35 m drove 0.399 m)'),
     ('odom_topic', '/odometry/filtered', 'corner: odometry (EKF, gyro heading)'),
     ('cmd_topic', 'cmd_vel', "where publish_cmd goes; 'bc/cmd_vel' = only via the phone"),
 ]
@@ -159,14 +163,16 @@ class BcNode(Node):
         if not 0.0 < speed <= p['max_speed']:
             raise ValueError('speed %.3f m/s is not in (0, max_speed %.2f]; set speed:='
                              % (speed, p['max_speed']))
+        full_left = p['full_turn_radius_left'] or full_radius
         # 1 mm tolerance: a recorded full lock is 0.1 / 0.2857 = 0.35 m give or take rounding
-        if min(radius, full_radius) < p['min_turn_radius'] - 1e-3:
-            raise ValueError('turn radius %.2f / %.2f m is below min_turn_radius %.2f'
-                             % (radius, full_radius, p['min_turn_radius']))
+        if min(radius, full_radius, full_left) < p['min_turn_radius'] - 1e-3:
+            raise ValueError('turn radius %.2f / %.2f / %.3f m is below min_turn_radius %.3f'
+                             % (radius, full_radius, full_left, p['min_turn_radius']))
         self.driver = Driver(decide, speed, radius, p['stop_margin'], p['scan_timeout'],
                              max(full_radius, p['min_turn_radius']), p['memory_margin'],
                              predict=bool(p['predict_stop']),
-                             horizon=p['predict_horizon'])
+                             horizon=p['predict_horizon'],
+                             full_turn_radius_left=max(full_left, p['min_turn_radius']))
         self.memory_marks = bool(p['memory_marks'])
         self.policy = decide
         self.events_seen = 0
@@ -200,9 +206,11 @@ class BcNode(Node):
         stop = ('when the path ahead (corner turn or %.2f m) touches' % p['predict_horizon']
                 if p['predict_stop'] else 'by the outline where the car is')
         self.get_logger().warn('%s; policy %s, speed %.3f m/s, turn radius %.2f m, full lock '
-                               '%.2f m; too_close %s, margins %.3f m measured / %.3f m '
-                               'remembered' % (mode, policy, speed, radius, full_radius, stop,
-                                               p['stop_margin'], p['memory_margin']))
+                               '%.3f m left / %.2f m right; too_close %s, margins %.3f m '
+                               'measured / %.3f m remembered' % (
+                                   mode, policy, speed, radius,
+                                   self.driver.speed / self.driver.full_wz_left, full_radius,
+                                   stop, p['stop_margin'], p['memory_margin']))
 
     def _on_odom(self, msg):
         q = msg.pose.pose.orientation
