@@ -106,7 +106,7 @@ PARAMETERS = [
     ('laps', 0, 'corner: after this many laps (4 corners each) stop at the start for good; '
                 '0 = never'),
     ('entry_offset', 0.05, 'corner: before a corner aim this far towards the outer wall (m)'),
-    ('turn_deg', 80.0, 'corner: full lock until the heading changed this much (deg)'),
+    ('turn_deg', 90.0, 'corner: heading a turn ends with, from the walls before it (deg)'),
     ('full_turn_radius', 0.35, 'radius of right full lock (m), >= min_turn_radius; policy '
                                'model uses the radius of the recordings when the model has it'),
     ('full_turn_radius_left', 0.315, 'radius of left full lock (m), >= min_turn_radius; 0 = '

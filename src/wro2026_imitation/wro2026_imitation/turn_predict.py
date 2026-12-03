@@ -53,7 +53,8 @@ class TurnPredictor:
     """Predicted full-lock turn and its clearance; see the module docstring."""
 
     def __init__(self, k_full_left=2.76, k_full_right=-3.43, dead=0.27, rate=13.0, speed=0.1,
-                 sweep_deg=90.0, reach=1.2, step=0.02, wait=0.25, wait_step=0.01, margin=0.2):
+                 sweep_deg=90.0, reach=1.2, step=0.02, wait=0.25, wait_step=0.01, margin=0.2,
+                 k_straight=None):
         """
         Set the measured steering and how the turn is searched.
 
@@ -66,6 +67,10 @@ class TurnPredictor:
         one scan at 0.1 m/s); margin: points farther than this from the swept area are
         skipped (m; a clearance above it is not told apart from 'no point', the field's
         corridors give < 0.12 m).
+        k_straight: driven curvature of the straight command (1/m). Given, a turn's path
+        goes on after the lock: the straight command sent when the sweep is done acts
+        dead s later and the servo comes back at its rate (at 0.3 m/s another 18-24 deg
+        over 15-17 cm; 2026-12-04). None: the path ends with the lock (before 12-04).
         """
         if (k_full_left <= 0 or k_full_right >= 0 or min(speed, step, wait, wait_step, rate) <= 0
                 or dead < 0 or wait < wait_step):
@@ -80,6 +85,8 @@ class TurnPredictor:
         self.substep = 0.0025            # m: steering integration (0.025 s at 0.1 m/s)
         self.margin = margin
         self.waits = np.arange(0.0, wait + 1e-9, wait_step)
+        self.k_straight = k_straight
+        self._k_last = 0.0               # curvature at the end of the last _integrate
 
     def schedule(self, k0, k_cmd=None, queued=None):
         """
@@ -105,20 +112,34 @@ class TurnPredictor:
         Rear-axle poses (n, 3: x, y, yaw) in today's base_link frame: drive on with the
         current command for wait m, then full lock to the left (sign +1) or right (-1),
         until the heading has turned sweep_deg (or sweep, rad: the rest of a turn in
-        progress) from where the lock was commanded.
+        progress) from where the lock was commanded; with k_straight, then the straight
+        command until the wheels are straight again (the turn as the corner rule drives
+        it: sweep is where it sends straight).
         k0: curvature now (1/m); k_cmd / queued: the commands already sent (schedule).
         """
         sweep = self.sweep if sweep is None else sweep
         sched = self.schedule(k0, k_cmd, queued)
-        sched.append((wait + self.dead * self.speed, self.k_full[sign]))   # the lock
+        k_lock = self.k_full[sign]
+        sched.append((wait + self.dead * self.speed, k_lock))   # the lock
         yaw_lock = [None]
 
-        def done(s, yaw):
+        def done(s, yaw, k):
             if yaw_lock[0] is None and s >= wait - 1e-9:
                 yaw_lock[0] = yaw
             return yaw_lock[0] is not None and sign * (yaw - yaw_lock[0]) >= sweep
 
-        return self._integrate(sched, k0, done)
+        poses = self._integrate(sched, k0, done)
+        if self.k_straight is None:
+            return poses
+        dead_m, ks = self.dead * self.speed, self.k_straight
+        # the lock still acts until the straight command does (dead m later)
+        rest = self._integrate([(0.0, k_lock), (dead_m, ks)], self._k_last,
+                               lambda s, yaw, k: s >= dead_m - 1e-9 and abs(k - ks) < 1e-9)
+        x, y, yaw = poses[-1]
+        c, si = math.cos(yaw), math.sin(yaw)
+        rest = np.column_stack([x + c * rest[1:, 0] - si * rest[1:, 1],
+                                y + si * rest[1:, 0] + c * rest[1:, 1], yaw + rest[1:, 2]])
+        return np.vstack([poses, rest])
 
     def drive_on(self, k0=0.0, k_cmd=None, queued=None, length=0.05, sign=0.0, sweep=None):
         """
@@ -130,13 +151,13 @@ class TurnPredictor:
         """
         sched = self.schedule(k0, k_cmd, queued)
 
-        def done(s, yaw):
+        def done(s, yaw, k):
             return s >= length - 1e-9 and (sweep is None or sign * yaw >= sweep)
 
         return self._integrate(sched, k0, done)
 
     def _integrate(self, sched, k0, done):
-        """Poses (n, 3) of the path with the schedule's commands until done(s, yaw)."""
+        """Poses (n, 3) of the path with the schedule's commands until done(s, yaw, k)."""
         starts = [st for st, _ in sched]
         targets = [k0] + [k for _, k in sched]
         h = self.substep                 # the steering is integrated finely: with the 2 cm
@@ -147,7 +168,7 @@ class TurnPredictor:
         poses = [(0.0, 0.0, 0.0)]
         n = 0
         while s < 6.0:
-            if done(s, yaw):
+            if done(s, yaw, k):
                 break
             i = 0
             while i < len(starts) and starts[i] <= s + 1e-9:
@@ -164,6 +185,7 @@ class TurnPredictor:
             if n % every == 0:
                 poses.append((x, y, yaw))
         poses.append((x, y, yaw))
+        self._k_last = k
         return np.array(poses)
 
     def gaps(self, px, py, poses):

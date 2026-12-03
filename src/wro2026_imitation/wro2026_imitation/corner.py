@@ -12,7 +12,15 @@ States:
             outer wall instead (racing line: a wide entry widens the turn-in window)
   delay     (timing 'ahead' only) the inner wall ends corner_ahead m in front of the
             lidar: drive straight another turn_delay m (default 0)
-  turn      full lock to the inner side until the heading changed by turn_deg
+  turn      full lock to the inner side until the heading, counted from the walls of
+            the straight before the corner, will be turn_deg (90: parallel to the next
+            straight) once the wheels are straight again: after its straight command the
+            car still turns for the steering's dead time and while the servo comes back
+            (6 / 8 deg left / right at 0.1 m/s, 18 / 24 deg at 0.3 m/s; _still_turns).
+            Until 2026-12-04 the lock ended at 80 deg measured from the heading at the
+            lock: 86-88 deg at 0.1 m/s, 98-104 deg at 0.3 m/s, plus whatever the car was
+            off when it locked; at 0.3 m/s the straights then swung and the next corner
+            did not fit (2-D field)
   settle    like follow, but corners are ignored for settle_dist m (just after a turn
             the inner side can still look open)
   done      (stop_after_laps > 0) after 4 x stop_after_laps corners, back on the start
@@ -166,13 +174,13 @@ class CornerPolicy:
     takes_ranges = True
 
     def __init__(self, direction='ccw', corner_ahead=0.11, open_dist=0.5, min_open_beams=3,
-                 turn_delay=0.0, turn_deg=80.0, settle_dist=0.3, lookahead=0.3,
+                 turn_delay=0.0, turn_deg=90.0, settle_dist=0.3, lookahead=0.3,
                  deadband_deg=4.0, fit_window=(-0.25, 0.30), max_side=0.6, gap=0.06,
                  entry_offset=0.05, entry_dist=0.6, confirm_scans=3, off_line=0.10,
                  fit_min_span=0.10, fit_max_slope_deg=40.0, wall_dist=(0.12, None),
                  timing='predict', driven=None, speed=0.1, steer_dead=0.27, steer_rate=13.0,
                  stop_after_laps=0, finish_ahead=0.05, crossing=True, cross_back=0.9,
-                 min_room=0.01, rewait_max=0.25):
+                 min_room=0.01, rewait_max=0.25, decide_every=0.1):
         """
         Set the rule's distances (m) and angles (deg); see the module docstring.
 
@@ -186,6 +194,15 @@ class CornerPolicy:
         stop when the start point is this close ahead (m), see state done.
 
         rewait_max: the longest drive straight on in state rewait before hold (m).
+
+        decide_every: how long one decision stands (s): one lidar scan (10 Hz); the
+        small turns predict a candidate held this long (_steer_ahead).
+
+        turn_deg: the heading a turn ends with, wheels straight again (state turn), from
+        the walls of the straight before it (from the heading at the lock if no wall was
+        seen): 90 = parallel to the next straight. Until 2026-12-04: 80 from the heading at
+        the lock, measured when the lock ended (86-88 deg once the wheels were straight at
+        0.1 m/s; 98-104 deg at 0.3 m/s).
 
         min_room: timing 'predict', the least room (m) the predicted full lock must leave,
         else the corner cannot be made from here: state blocked (STOP). 0.01: on the
@@ -240,12 +257,15 @@ class CornerPolicy:
         self.finish_heading = math.radians(45.0)
         self.start = None            # (x, y, yaw) of the first odometry: where the run began
         self.driven = dict(DRIVEN if driven is None else driven)
-        self.predictor = (TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
-                                        steer_dead, steer_rate, speed)
-                          if timing == 'predict' else None)
+        # the measured steering; also with timing 'ahead' it tells when a turn ends
+        self.steering = TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
+                                      steer_dead, steer_rate, speed,
+                                      k_straight=self.driven[STRAIGHT])
+        self.predictor = self.steering if timing == 'predict' else None
         self.armed_odo = None        # predict: driven distance when the wall end was last seen
         self.min_room = min_room
         self.rewait_max = rewait_max
+        self.decide_every = decide_every
         self.rewait_odo = None       # driven distance when the turn was paused (rewait)
         self.prediction = None       # predict: (room now, best room later, its wait) (m)
         self.trail = []              # (driven distance, heading) of the last odometry
@@ -289,6 +309,10 @@ class CornerPolicy:
         self.width_window = 0.3      # m of driving whose widths make the median
         self.mark_odo = 0.0          # driven distance when the state started
         self.mark_yaw = 0.0          # heading when the turn started
+        self.axis_seen = []          # (driven distance, odom heading of this straight's walls)
+        self.turn_axis = None        # the walls' heading before this turn (odom), if seen
+        self.axis_skip = 0.1         # m into settle before the new straight's walls count
+        self.axis_parallel = math.radians(3.0)   # both walls this parallel, or not counted
         self.corners = 0
         self.events = []             # (driven distance, new state) for logs
 
@@ -404,6 +428,7 @@ class CornerPolicy:
         self.last_label = STRAIGHT
         self.sent = []
         self.seen = {1.0: 0, -1.0: 0}
+        self.axis_seen = []
         self.events.append((round(self.odo, 3), 'reset'))
 
     def _enter(self, state, note='', resume=False):
@@ -411,6 +436,8 @@ class CornerPolicy:
         self.mark_odo = self.odo
         if state == TURN and not resume:
             self.mark_yaw = self.pose[2] if self.pose else 0.0
+            self.turn_axis = self._straight_axis()
+            self.axis_seen = []
             self.corners += 1
             self.armed_odo = None
             self.island = None
@@ -635,6 +662,44 @@ class CornerPolicy:
             self.sign = 1.0 if left else -1.0
             self.events.append((round(self.odo, 3), 'direction ' + self.direction))
 
+    def _aim(self, offset, heading, want):
+        """Return the steering error (rad, + = steer left): aim lookahead m ahead on the line."""
+        return math.atan2(offset - want, self.lookahead) - heading
+
+    def _steer_ahead(self, offset, heading, want):
+        """
+        Return the small-turn label whose effect, once the steering is straight again, aims best.
+
+        A command acts the steering's dead time later (0.27 s) and the servo then moves at
+        a limited rate (13 1/m/s; TurnPredictor). Each candidate (straight, left, right) is
+        sent now for one decision (decide_every s), then straight; the car's path is
+        followed until its wheels are straight again, with the commands already sent, and
+        the candidate whose end pose aims best at the line (_aim) wins; straight while its
+        own aim is within the deadband. Steering from where the car is now (until
+        2026-12-04) or from where a command first acts still swung the straights after a
+        turn -14 / +17 / -12 deg at 0.3 m/s on the 2-D field (the servo needs 0.36 s from
+        right to left) and the next corner did not fit.
+        offset: + = the car is right of the line; heading: + = it points left of the walls.
+        """
+        p = self.steering
+        ks = self.driven[STRAIGHT]
+        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent]
+        hold = self.decide_every * p.speed
+        k_far = max(abs(self.driven[lab] - ks) for lab in self.driven)
+        length = p.speed * (p.dead + self.decide_every + k_far / p.rate)
+        best, best_aim = None, None
+        for lab in (STRAIGHT, LEFT, RIGHT):
+            cmds = queued + [(0.0, self.driven[lab]), (-hold, ks)]
+            dx, dy, dyaw = p.drive_on(self.curvature(), self.driven[self.last_label], cmds,
+                                      length=length)[-1]
+            lateral = dx * math.sin(heading) + dy * math.cos(heading)    # + = to the left
+            aim = self._aim(offset - lateral, heading + dyaw, want)
+            if lab == STRAIGHT and abs(aim) <= self.deadband:
+                return STRAIGHT
+            if best is None or abs(aim) < abs(best_aim):
+                best, best_aim = lab, aim
+        return best
+
     def center_label(self, r, angles):
         """Small-turn label that steers to the centre line (follow / settle)."""
         w = self.walls(r, angles)
@@ -651,8 +716,12 @@ class CornerPolicy:
             heading = -ang
         else:
             return STRAIGHT
+        if left and right and abs(left[1] - right[1]) <= self.axis_parallel:
+            self._see_axis(heading)
         want = self.sign * self.entry_offset if self.approach else 0.0
-        u = math.atan2(offset - want, self.lookahead) - heading
+        if self.predictor is not None:
+            return self._steer_ahead(offset, heading, want)
+        u = self._aim(offset, heading, want)
         if u > self.deadband:
             return LEFT
         if u < -self.deadband:
@@ -743,6 +812,7 @@ class CornerPolicy:
                                                       self.driven[self.last_label],
                                                       queued=queued,
                                                       island=self.island_mask(px, py),
+                                                      sweep=self._planned_lock(),
                                                       corner=self._island_now())
         self.prediction = (now, later, wait)
         if lock and self.end_seen is not None:
@@ -764,12 +834,98 @@ class CornerPolicy:
         Return (sign, heading still to turn, rad) while turning a corner, else None.
 
         Driver's predicted stop follows the rest of the full-lock turn (state turn, until
-        the heading changed by turn_deg) with it.
+        the lock ends: _lock_left) with it.
         """
         if self.state != TURN or self.pose is None:
             return None
-        turned = abs(_wrap(self.pose[2] - self.mark_yaw))
-        return self.sign, max(self.turn_rad - turned, 0.0)
+        return self.sign, max(self._lock_left(planned=True), 0.0)
+
+    def _still_turns(self):
+        """
+        Return the heading (rad, towards the corner) the car still turns after a straight now.
+
+        The commands already sent still act, a straight sent now acts the steering's dead
+        time later, then the servo comes back at its rate: the same physics as the turn's
+        prediction (TurnPredictor.drive_on), followed until the wheels are straight.
+        """
+        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent]
+        return self._after_straight(self.curvature(), queued)
+
+    def _after_straight(self, k0, queued):
+        """Heading (rad, towards the corner) still turned after a straight sent now; k0 now."""
+        p = self.steering
+        k_straight = self.driven[STRAIGHT]
+        k_full = p.k_full[1.0 if self.sign >= 0 else -1.0]
+        length = p.speed * (p.dead + abs(k_full - k_straight) / p.rate)
+        poses = p.drive_on(k0, None, queued + [(0.0, k_straight)], length=length)
+        return max(self.sign * float(poses[-1][2]), 0.0)
+
+    def _planned_lock(self):
+        """
+        Return the heading (rad) a full lock sent now holds before the rule sends straight.
+
+        turn_deg from the walls seen on this straight (from the heading now if none), less
+        what the car still turns at full lock after its straight command: the turn the
+        rule will drive (_lock_left), so the lock decision checks that turn (2026-12-04:
+        with a fixed 90 deg the lock decision found 2.1 cm of room for a car pointing
+        12 deg out, which then turned 96 deg and latched).
+        """
+        axis = self._straight_axis()
+        turned = 0.0 if axis is None or self.pose is None else self.sign * _wrap(
+            self.pose[2] - axis)
+        return max(self.turn_rad - turned - self._still_full(), 0.0)
+
+    def _still_full(self):
+        """Heading (rad) the car still turns after a straight sent at steady full lock."""
+        k = self.steering.k_full[1.0 if self.sign >= 0 else -1.0]
+        return self._after_straight(k, [(1e9, k)])
+
+    def _lock_left(self, planned=False):
+        """
+        Return the heading (rad) the full lock still has to turn (state turn), <= 0 = end.
+
+        Ends when what the car still turns after a straight sent now would bring it to
+        turn_deg. planned: the rest as the rule will hold it (at steady full lock, the
+        lock's end): the path the stop and the room checks follow; early in a lock the
+        steering is not at full yet and "straight now" would add less.
+
+        Turned is counted from the walls of the straight before the turn (turn_axis), so a
+        car that comes to the corner pointing off still ends the turn parallel to the next
+        straight; without them (no wall seen) from its heading at the lock. 2-D field, 0.3
+        m/s: the straights were too short to straighten up before the next lock, a turn
+        begun 16 deg off ended 16 deg off and the following corner did not fit.
+        """
+        still = self._still_full() if planned else self._still_turns()
+        return self.turn_rad - self._turned() - still
+
+    def _turned(self):
+        """Return how far this turn has come (rad): from the walls before it, else the lock."""
+        yaw = self.pose[2] if self.pose else self.mark_yaw
+        if self.turn_axis is None:
+            return abs(_wrap(yaw - self.mark_yaw))
+        return self.sign * _wrap(yaw - self.turn_axis)
+
+    def _see_axis(self, heading):
+        """
+        Keep the odom heading of this straight's walls (heading: the car's from them, rad).
+
+        Only scans whose two side walls agree (axis_parallel) count: at a corner one side
+        fits the wall ahead or the island's end. 2-D field, a start 0.59 m past the
+        island's corner (39 cm corridor): one such scan put the walls 16 deg off, the
+        turn ran on that much and the car swung into the island.
+        """
+        if self.pose is None or (self.state == SETTLE
+                                 and self.odo - self.mark_odo < self.axis_skip):
+            return                    # the walls just after a turn can still be the corner's
+        self.axis_seen.append((self.odo, self.pose[2] - heading))
+        del self.axis_seen[:-10]
+
+    def _straight_axis(self):
+        """Return the walls' odom heading (rad): median of the last scans' (None: none seen)."""
+        if not self.axis_seen:
+            return None
+        ref = self.axis_seen[-1][1]
+        return ref + float(np.median([_wrap(a - ref) for _, a in self.axis_seen]))
 
     def turn_path(self):
         """
@@ -777,7 +933,7 @@ class CornerPolicy:
 
         While turning a corner (state turn): the same prediction the rule turns with (its
         steering now, the commands it sent, this side's driven radius, the steering lag),
-        to the end of the turn (turn_deg). Driver's predicted stop checks this path, so
+        to the end of the lock. Driver's predicted stop checks this path, so
         the stop and the turn decision cannot disagree about where the car goes. On the
         2026-12-02 field the stop built its own path from its own command list: an older
         full lock, sent before the car had stopped and its wheels gone straight, still
@@ -811,8 +967,7 @@ class CornerPolicy:
         ix, iy = self.island_points()
         px, py = np.concatenate([px, ix]), np.concatenate([py, iy])
         queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent] or None
-        turned = abs(_wrap(self.pose[2] - self.mark_yaw)) if self.pose else 0.0
-        sweep = max(self.predictor.sweep - turned, math.radians(5.0))
+        sweep = max(self._lock_left(planned=True), 0.0)
         return (px, py, self.island_mask(px, py), self.curvature(),
                 self.driven[self.last_label], queued, sweep)
 
@@ -922,8 +1077,7 @@ class CornerPolicy:
             if label is not None:
                 return label
         if self.state == TURN:
-            turned = abs(_wrap(self.pose[2] - self.mark_yaw)) if self.pose else 0.0
-            if turned < self.turn_rad:
+            if self._lock_left() > 0.0:
                 early = self._too_early(r, angles) if self.predictor is not None else None
                 if early is None:
                     return full

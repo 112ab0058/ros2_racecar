@@ -28,6 +28,8 @@ stop reason (too_close, blocked, hold).
 2026-12-01, floor 12-02); 1125 = the car before it (0.35 m commanded, 0.403 m driven).
 --speed (m/s): the rule's and the car's speed (the steering lag in metres grows with it).
 school39: the school field with the 39 cm corridors Ray measured (tape, 11-26 / 11-28).
+w39 .. w60: the school field's 1.62 m inside with a smaller island, corridors 0.39-0.60 m
+(Ray 12-02: the island may shrink; which corridor allows which speed).
 
 2026-11-30 (ccw / cw laps of 12, the true direction; --direction auto gave the same):
   field       before (corner.py of 263d90f)     after (measured corridor, round-the-corner)
@@ -67,6 +69,12 @@ INC = 2.0 * math.pi / 480
 FIELDS = {
     'school': lambda: Field(1.6, 0.80),
     'school39': lambda: Field(1.58, 0.80),
+    # the school field's inside (1.62 m) with a smaller island: corridor w = (1.62 - island) / 2
+    'w39': lambda: Field(1.62, 0.84),
+    'w45': lambda: Field(1.62, 0.72),
+    'w50': lambda: Field(1.62, 0.62),
+    'w55': lambda: Field(1.62, 0.52),
+    'w60': lambda: Field(1.62, 0.42),
     'wro_wide': lambda: wro_field((1.0, 1.0, 1.0, 1.0)),
     'wro_narrow': lambda: wro_field((0.6, 0.6, 0.6, 0.6)),
     'wro_mix_a': lambda: wro_field((1.0, 0.6, 1.0, 0.6)),
