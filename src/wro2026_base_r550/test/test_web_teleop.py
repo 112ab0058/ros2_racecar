@@ -70,7 +70,10 @@ def test_auto_passes_the_policy_only_while_held_and_fresh():
     ((-0.1, 0.0), (0.0, 0.0)),                              # never backwards
     ((0.1, 1.0), (0.1, 0.1 / 0.315)),                       # never tighter than full lock
     ((0.1, -1.0), (0.1, -0.1 / 0.35)),
-    ((0.0, 0.5), (0.0, 0.0))])                              # never turning on the spot
+    ((0.0, 0.5), (0.0, 0.0)),                               # never turning on the spot
+    ((0.1, float('nan')), (0.0, 0.0)),                      # NaN: stop (was full left)
+    ((float('nan'), 0.1), (0.0, 0.0)),
+    ((0.1, float('inf')), (0.0, 0.0))])
 def test_auto_commands_are_clamped(cmd, expected):
     t = WebTeleop(speed=0.1, auto=True)
     t.press(1.0, 'auto')

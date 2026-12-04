@@ -20,12 +20,13 @@ one with one tap): 方向 自動判斷 (one start button, direction auto) / 手�
 順時針 buttons). The phone remembers the last choice (localStorage). Full lock is always
 timed by the prediction (timing predict, on the field since 2026-11-26): the 打滿時機
 switch with 固定距離 (corner_ahead) was removed on 2026-12-02 after a run started with it by
-mistake (the phone had kept that choice) and latched at every right corner.
+mistake (the phone had kept that choice) and latched at every right corner; since
+2026-12-04 the server also refuses it from a page loaded before.
 
 Imitation learning (2026-11-25): a third switch 駕駛 picks 規則 (the corner technique, the
 default) or 網路 (the network ~/r550_map/model.npz drives: orin_auto.sh policy model; one
 start button, direction auto; since 2026-11-30 the corner rule drives the start and the
-first corner with the 打滿時機 choice, then the network). The 訓練 button runs orin_train.sh (reads the
+first corner, then the network). The 訓練 button runs orin_train.sh (reads the
 recorded runs, writes the model; no motors) while nothing else runs. Every run started
 here records the data the network learns from: drive with the drive page's keys
 (Ray's driving) or hold 自動 (the rule's driving).
@@ -593,11 +594,16 @@ def make_handler(app):
                     policy = q.get('policy', 'corner')
                 except (KeyError, ValueError):
                     return self._json({'error': '參數不對'}, 400)
+                if timing != 'predict':
+                    # removed 2026-12-02, but a phone tab loaded before still sends the
+                    # 固定距離 it remembered (code review 2026-12-04)
+                    return self._json({'error': '固定距離打滿已拿掉（12-02），請重新整理這一頁'},
+                                      400)
                 if direction not in DIRECTION_NAMES or not 10 <= seconds <= 600 \
-                        or not -0.10 <= ahead <= 0.25 or timing not in TIMING_NAMES \
+                        or not -0.10 <= ahead <= 0.25 \
                         or not 0 <= laps <= 10 or policy not in POLICY_NAMES:
                     return self._json({'error': '方向要 auto/ccw/cw，時間 10–600 秒，'
-                                       'corner_ahead -0.10–0.25，打滿時機 ahead/predict，'
+                                       'corner_ahead -0.10–0.25，'
                                        '圈數 0–10，駕駛 corner/model'}, 400)
                 self._json({'error': app.start(direction, seconds, ahead, timing, laps,
                                                policy)})

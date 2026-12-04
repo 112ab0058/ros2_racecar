@@ -196,6 +196,23 @@ def test_the_camera_clears_a_point_it_sees_the_floor_beyond():
         assert mem.camera_cleared == (0 if kept else 1)
 
 
+def test_a_wall_seen_at_a_grazing_angle_is_not_cleared():
+    """
+    The neighbour beams count too: a grazing wall's range changes 1-4 cm across one beam.
+
+    The point's own beam alone cleared correct wall points there (code review 2026-12-04).
+    """
+    mem = ScanMemory(laser_x=0.0)
+    mem.on_odom(0.0, 0.0, 0.0)
+    r = np.full(N, np.inf)
+    r[beam(10)] = 0.3
+    mem.on_scan(0.0, r, 0.0, INC)
+    cam = np.full(N, np.inf)
+    cam[beam(9)], cam[beam(10)], cam[beam(11)] = 0.295, 0.32, 0.345     # the same wall
+    mem.add_camera(0.1, cam, 0.0, INC)
+    assert mem.camera_cleared == 0
+
+
 def test_only_the_middle_of_the_camera_image_counts():
     """At 25-40 deg the camera reads the wall 4.2-4.4 cm short (11-28 / 12-02 field)."""
     cam = np.full(N, np.inf)

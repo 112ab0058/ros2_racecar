@@ -352,7 +352,8 @@ class Driver:
     def __init__(self, decide, speed, turn_radius, stop_margin=0.04, scan_timeout=0.3,
                  full_turn_radius=None, memory_margin=0.0, predict=False, horizon=0.05,
                  driven=None, full_turn_radius_left=None, straight_trim=None,
-                 trim_gain=0.05, trim_hold=0.5, trim_limit=0.3):
+                 trim_gain=5.0, trim_limit=0.3, trim_executed=False, steer_dead=0.27,
+                 steer_rate=13.0):
         """
         Set the speed (m/s), the commanded turn radii (m) and the stop rules.
 
@@ -360,10 +361,16 @@ class Driver:
         left curve (the front wheels stand about 1 deg left: +0.11..+0.16 1/m on three
         field days, LOGBOOK 11-28). A number = straight is sent as that curvature (1/m;
         corner.straight_trim_start, -0.09, from the measured table), and the trim learns
-        on the way: once straight has been held trim_hold s and the car drives forward,
-        each odometry message moves it by trim_gain x the measured curvature (yaw rate /
-        speed), within +-trim_limit, so it holds however the servo's centre moves. The
-        2-D field started from 0 found the table's value. driven[STRAIGHT] is then 0.
+        on the way, so it holds however the servo's centre moves (the 2-D field started
+        from 0 found the table's value). Each metre driven on straight moves it by
+        trim_gain x the measured curvature (yaw rate / speed), within +-trim_limit: per
+        metre, not per message (the car's EKF runs at 30 Hz, the 2-D field's at 10 Hz).
+        It learns only once the steering is back from what it drove before (steer_dead +
+        |curvature then| / steer_rate + 0.1 s; until 2026-12-04 a fixed 0.5 s, short of
+        the 0.53-0.60 s from right full lock), never from a curvature above 0.5 1/m, and
+        with trim_executed only while the car really drives this straight (on_executed:
+        the command base_node executed matches it); without that it also learnt from
+        Ray's keys and from dry runs (code review 2026-12-04). driven[STRAIGHT] is 0.
 
         full_turn_radius: commanded radius of FULL_RIGHT, and of FULL_LEFT unless
         full_turn_radius_left is given (default: turn_radius). The firmware of 2026-12-01
@@ -394,7 +401,11 @@ class Driver:
         self.full_wz_left = speed / full_turn_radius_left
         self.stop_margin = stop_margin
         self.scan_timeout = scan_timeout
-        self.needs_odom = hasattr(decide, 'on_odom')
+        # odometry: the policy's own (corner rule), the curvature input, the straight trim
+        # and the predicted stop all need it; without it the car stops (NO_ODOM). Until
+        # 2026-12-04 only a policy with on_odom subscribed (code review).
+        self.needs_odom = (hasattr(decide, 'on_odom') or getattr(decide, 'curvature', False)
+                           or straight_trim is not None or predict)
         self.odom_time = None
         self.scan_time = None
         self.label, self.probs = STOP, None
@@ -404,8 +415,13 @@ class Driver:
         self.trim = straight_trim      # commanded curvature of straight (1/m), or None
         if straight_trim is not None:
             self.driven[STRAIGHT] = 0.0
-        self.trim_gain, self.trim_hold, self.trim_limit = trim_gain, trim_hold, trim_limit
-        self.straight_since = None     # time straight began to be sent (trim learning)
+        self.trim_gain, self.trim_limit = trim_gain, trim_limit
+        self.trim_executed = trim_executed
+        self.steer_dead, self.steer_rate = steer_dead, steer_rate
+        self.straight_since = None     # time straight began to be driven (trim learning)
+        self.straight_hold = 0.0       # how long to wait from then (s)
+        self.trim_odo = None           # driven distance at the last trim sample
+        self.executed = None           # (time, vx, wz) base_node last executed
         # the same driven full-lock curvatures as the corner rule's predictor
         self.predictor = (TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
                                         speed=speed) if predict else None)
@@ -420,8 +436,14 @@ class Driver:
         """
         Pass odometry to a policy that uses it (corner); others ignore it.
 
-        vx, wz: the odometry's twist (m/s, rad/s), if known.
+        vx, wz: the odometry's twist (m/s, rad/s), if known. A message with a value that
+        is not finite is ignored (a NaN yaw rate made the trim NaN, sent as full left lock
+        by the phone's clamp, and blinded the predicted stop; code review 2026-12-04): no
+        fresh odometry, so the car stops after scan_timeout if they go on.
         """
+        if not all(math.isfinite(v) for v in (x, y, yaw) + tuple(
+                v for v in (vx, wz) if v is not None)):
+            return
         self.odom_time = t
         if self.xy is not None:
             self.odo += math.hypot(x - self.xy[0], y - self.xy[1])
@@ -429,22 +451,43 @@ class Driver:
         if vx is not None and wz is not None and abs(vx) > 0.02:
             self.k_now = wz / vx    # stopped: the steering stays where it was
         self._learn_trim(t, vx, wz)
-        if self.needs_odom:
+        if hasattr(self.decide, 'on_odom'):
             self.decide.on_odom(x, y, yaw, vx, wz)
+
+    def on_executed(self, t, vx, wz):
+        """Take the command base_node executed (/cmd_vel_out): trim_executed learns from it."""
+        self.executed = (t, vx, wz)
+
+    def _driving_straight(self, t):
+        """Return True if the car drives this Driver's straight command right now."""
+        if self.label != STRAIGHT or self.latched:
+            return False
+        if not self.trim_executed:
+            return True
+        if self.executed is None or t - self.executed[0] > 0.2:
+            return False
+        _, vx, wz = self.executed
+        return vx > 0.05 and abs(wz / vx - self.trim) <= 0.03    # wz is sent in 0.001 rad/s
 
     def _learn_trim(self, t, vx, wz):
         """Move the straight trim by the curvature straight still drives (straight_trim)."""
         if self.trim is None:
             return
-        if self.label != STRAIGHT or self.latched:
-            self.straight_since = None
+        if not self._driving_straight(t):
+            self.straight_since = self.trim_odo = None
             return
         if self.straight_since is None:
             self.straight_since = t
-        elif (t - self.straight_since >= self.trim_hold and vx is not None and wz is not None
-              and vx > 0.05):
-            self.trim = min(max(self.trim - self.trim_gain * wz / vx, -self.trim_limit),
-                            self.trim_limit)
+            self.straight_hold = (self.steer_dead + abs(self.k_now) / self.steer_rate + 0.1)
+            return
+        if (t - self.straight_since < self.straight_hold or vx is None or wz is None
+                or vx <= 0.05 or abs(wz / vx) > 0.5):
+            self.trim_odo = self.odo
+            return
+        if self.trim_odo is not None:
+            step = self.trim_gain * (wz / vx) * (self.odo - self.trim_odo)
+            self.trim = min(max(self.trim - step, -self.trim_limit), self.trim_limit)
+        self.trim_odo = self.odo
 
     def path_gap(self, r, angle_min, angle_increment):
         """
@@ -454,9 +497,9 @@ class Driver:
         horizon m, and while the policy turns a corner (planned_turn() -> (sign, heading
         still to turn, rad)) the rest of that turn: the policy's own predicted turn
         (turn_path(), the corner rule's), so the stop and the turn decision agree on the
-        path (2026-12-02); a policy without one: drive_on to the end of the turn. Latched:
-        horizon only (after 重置 the corner rule follows again). Last command STOP (not
-        driving): where it is now.
+        path (2026-12-02); a policy without one: drive_on to the end of the turn. Last
+        command STOP (not driving, also while latched): where it is now. A path that is
+        not finite (bad odometry) falls back to where it is now.
         """
         a = angle_min + angle_increment * np.arange(len(r))
         ok = np.isfinite(r)
@@ -475,6 +518,8 @@ class Driver:
         if poses is None or len(poses) < 2:
             poses = self.predictor.drive_on(self.k_now, queued=queued, length=self.horizon,
                                             sign=sign, sweep=sweep)
+        if not np.all(np.isfinite(poses)):
+            poses = np.zeros((1, 3))
         return self.predictor.gaps(px, py, poses)
 
     def _sent(self, label):

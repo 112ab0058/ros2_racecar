@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 from wro2026_imitation import extract
 from wro2026_imitation.dataset import (before_events, block_split, command_stats,
-                                       curvature_at, full_lock_radii, label_of, label_scans,
-                                       NO_LABEL, scene_moved)
+                                       curvature_at, decision_labels, full_lock_radii,
+                                       label_of, label_scans, NO_LABEL, scene_moved)
 from wro2026_imitation.features import (bin_beams, FULL_LEFT, FULL_RIGHT, K_SCALE, LABELS,
                                         LEFT, MAX_RANGE, mirror, N_BINS, N_INPUTS,
                                         N_INPUTS_K, RIGHT, scan_features, STRAIGHT,
@@ -156,7 +156,9 @@ def test_mirroring_leaves_out_full_lock_by_default():
     (0.1, 0.2, LEFT), (0.1, -0.2, RIGHT), (0.1, 0.0, STRAIGHT),
     (0.1, 0.1 / 0.35, FULL_LEFT), (0.1, -0.1 / 0.35, FULL_RIGHT),    # keys, joystick, corner
     (0.06, 0.12, LEFT), (0.06, 0.06 / 0.35, FULL_LEFT),              # radius, not wz, decides
-    (0.0, 0.0, NO_LABEL), (0.03, 0.2, NO_LABEL), (-0.1, 0.0, NO_LABEL)])
+    (0.0, 0.0, NO_LABEL), (0.03, 0.2, NO_LABEL), (-0.1, 0.0, NO_LABEL),
+    (0.3, 0.3 * -0.3, STRAIGHT),          # the straight trim at its limit, 0.3 m/s
+    (0.1, 0.1 / 0.75, LEFT), (0.1, 0.1 / 0.315, FULL_LEFT)])    # the rule since 2026-12-04
 def test_labels(vx, wz, expected):
     assert label_of(vx, wz) == expected
 
@@ -303,6 +305,67 @@ def test_recording_stores_the_curvature_from_the_odometry(tmp_path, monkeypatch)
         assert len(k) == n and k[0] == 0.0 and k[-1] == pytest.approx(2.0)
 
 
+def test_a_scan_is_labelled_with_bc_nodes_decision_on_it():
+    """
+    The executed command at a scan is an earlier scan's decision (three 20 Hz timers).
+
+    bc/decision after the scan (up to 0.08 s) is its own; STOP or none: no label.
+    """
+    scan_t = [1.0, 1.1, 1.2, 1.3]
+    dec_t = [0.97, 1.03, 1.13, 1.23, 1.45]
+    dec = [STRAIGHT, LEFT, -1, FULL_LEFT, RIGHT]
+    assert decision_labels(scan_t, dec_t, dec).tolist() == [LEFT, NO_LABEL, FULL_LEFT,
+                                                            NO_LABEL]
+
+
+def network_run(tmp_path, monkeypatch, handed_at):
+    """Extract a network run (model.npz) under 自動, the rule handing over at handed_at."""
+    t = np.arange(0.0, 4.0, 0.1)
+    ranges = [np.float32(2.0 - 0.01 * k) * np.ones(BEAMS, np.float32) for k in range(len(t))]
+    b = bag(t, ranges, t - 0.01, np.full(len(t), 0.1), np.where(t < 2.0, 0.1 / 0.75, 0.0))
+    b.update(dec_t=t + 0.03, dec=np.where(t < 2.0, RIGHT, STRAIGHT))
+    monkeypatch.setattr(extract, 'read_bag', lambda uri, topic: b)
+    (tmp_path / 'model.npz').write_bytes(b'')
+    (tmp_path / 'web.log').write_text(
+        '[INFO] [0.050000000] [r550_web_teleop]: phone: 自動 (vx +0.10, wz +0.00)\n',
+        encoding='utf-8')
+    lines = '[WARN] [0.0] [bc_node]: PUBLISHING; the corner rule (auto, timing predict)\n'
+    if handed_at is not None:
+        lines += ('[INFO] [%.9f] [bc_node]: corner policy: handed to the network at 1.18 m '
+                  '(corners 1)\n' % handed_at)
+    (tmp_path / 'bc.log').write_text(lines, encoding='utf-8')
+    extract.extract(str(tmp_path))
+    return np.load(tmp_path / 'dataset.npz')
+
+
+def test_the_networks_own_driving_is_not_the_rules(tmp_path, monkeypatch):
+    """
+    A network run: the rule drives until it hands over, the network after (never learnt).
+
+    Until 2026-12-04 all of it counted as the rule's under 自動 (code review). The labels
+    of bc_node's driving are its decisions (here RIGHT before 2 s though the executed
+    command turned left: the decision comes first).
+    """
+    with network_run(tmp_path, monkeypatch, 2.0) as d:
+        src, t, label = d['source'], d['t'], d['label']
+        after = t >= 0.1                            # 自動 pressed at 0.05 s (web.log)
+        assert set(src[after & (t < 2.0)]) == {extract.RULE}
+        assert set(src[t >= 2.0]) == {extract.NETWORK}
+        assert set(label[after & (t < 1.9)]) == {RIGHT}
+
+
+def test_a_run_with_left_full_locks_only_keeps_no_right_full_lock(tmp_path, monkeypatch):
+    """Until 2026-12-04 the left 0.315 m stood in for the right one (firmware: >= 0.35 m)."""
+    t = np.arange(0.0, 3.0, 0.1)
+    ranges = [np.float32(2.0 - 0.01 * k) * np.ones(BEAMS, np.float32) for k in range(len(t))]
+    monkeypatch.setattr(extract, 'read_bag', lambda uri, topic: bag(
+        t, ranges, t - 0.01, np.full(len(t), 0.1), np.where(t < 1.0, 0.0, 0.1 / 0.315)))
+    extract.extract(str(tmp_path))
+    with np.load(tmp_path / 'dataset.npz') as d:
+        assert np.isnan(float(d['full_turn_radius']))
+        assert float(d['full_turn_radius_left']) == pytest.approx(0.315)
+
+
 def test_stand_recording_gives_no_samples(tmp_path, monkeypatch):
     t = np.arange(0.0, 5.0, 0.1)
     ranges = [np.full(BEAMS, 1.5, np.float32) for _ in t]       # the room does not move
@@ -383,3 +446,20 @@ def test_train_learns_from_the_curvature_what_the_scan_cannot_tell(tmp_path, cap
     assert 'curvature input: yes' in capsys.readouterr().out
     assert main([data, '-o', out, '--epochs', '5', '--curvature', 'off']) == 0
     assert MLP.load(out)[0].w[0].shape[0] == N_INPUTS
+
+
+def test_training_leaves_out_the_networks_own_driving(tmp_path):
+    """Train source 'all' on Ray and the rule; the network's samples never train (extract)."""
+    from wro2026_imitation.train import load
+    n = 60
+    path = str(tmp_path / 'dataset.npz')
+    np.savez(path, ranges=np.full((n, BEAMS), 1.0, np.float32),
+             label=np.full(n, STRAIGHT, np.int8), t=np.arange(n) * 0.1,
+             source=np.array([0] * 20 + [1] * 20 + [2] * 20, np.int8), speed=0.1,
+             turn_radius=0.5, full_turn_radius=0.35, scan_topic='/scan_filled',
+             filled=np.zeros((n, BEAMS), dtype=bool),
+             stats_rule=np.array([0.1, 0.75, 0.35, 0.315]))
+    x, y, tr, va, driving, topics, _ = load([path], 'all')
+    assert len(y) == 40
+    x, y, tr, va, driving, topics, _ = load([path], 'rule')
+    assert len(y) == 20 and driving[0].tolist() == [0.1, 0.75, 0.35, 0.315]

@@ -54,7 +54,7 @@ class TurnPredictor:
 
     def __init__(self, k_full_left=2.76, k_full_right=-3.43, dead=0.27, rate=13.0, speed=0.1,
                  sweep_deg=90.0, reach=1.2, step=0.02, wait=0.25, wait_step=0.01, margin=0.2,
-                 k_straight=None):
+                 k_straight=None, sweep_from_now=False):
         """
         Set the measured steering and how the turn is searched.
 
@@ -71,6 +71,11 @@ class TurnPredictor:
         goes on after the lock: the straight command sent when the sweep is done acts
         dead s later and the servo comes back at its rate (at 0.3 m/s another 18-24 deg
         over 15-17 cm; 2026-12-04). None: the path ends with the lock (before 12-04).
+        sweep_from_now: a sweep counts from the heading now, not from where a later lock
+        is commanded. The corner rule ends its lock at a heading (from the walls), so a
+        lock after driving on for wait m turns less or more by what that drive turned;
+        counted from the lock, the later-lock paths ended 75-119 deg instead of 90
+        (code review, 2026-12-04).
         """
         if (k_full_left <= 0 or k_full_right >= 0 or min(speed, step, wait, wait_step, rate) <= 0
                 or dead < 0 or wait < wait_step):
@@ -86,6 +91,7 @@ class TurnPredictor:
         self.margin = margin
         self.waits = np.arange(0.0, wait + 1e-9, wait_step)
         self.k_straight = k_straight
+        self.sweep_from_now = sweep_from_now
         self._k_last = 0.0               # curvature at the end of the last _integrate
 
     def schedule(self, k0, k_cmd=None, queued=None):
@@ -125,7 +131,7 @@ class TurnPredictor:
 
         def done(s, yaw, k):
             if yaw_lock[0] is None and s >= wait - 1e-9:
-                yaw_lock[0] = yaw
+                yaw_lock[0] = 0.0 if self.sweep_from_now else yaw
             return yaw_lock[0] is not None and sign * (yaw - yaw_lock[0]) >= sweep
 
         poses = self._integrate(sched, k0, done)

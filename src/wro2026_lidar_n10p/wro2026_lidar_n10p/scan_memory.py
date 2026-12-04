@@ -174,7 +174,12 @@ class ScanMemory:
             dx, dy = self.pts[:, 0] - lx, self.pts[:, 1] - ly
             beam = np.round(((np.arctan2(dy, dx) - yaw - angle_min) / angle_increment) % n
                             ).astype(int) % n
-            seen = ok[beam] & (np.hypot(dx, dy) < r[beam] - self.camera_clear)
+            # the nearest wall of the point's beam and its two neighbours: a wall seen at a
+            # grazing angle changes its range by 1-4 cm across one 0.75 deg beam, and the
+            # beam's own range alone cleared correct points there (code review 2026-12-04)
+            wall = np.where(ok, r, np.inf)
+            near = np.minimum(np.minimum(wall[(beam - 1) % n], wall[beam]), wall[(beam + 1) % n])
+            seen = ok[beam] & (np.hypot(dx, dy) < near - self.camera_clear)
             if seen.any():
                 self.camera_cleared += int(seen.sum())
                 self._keep(~seen)

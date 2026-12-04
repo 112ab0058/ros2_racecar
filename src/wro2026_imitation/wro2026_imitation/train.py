@@ -35,7 +35,7 @@ import time
 import numpy as np
 
 from .dataset import block_split
-from .extract import HAND, RULE
+from .extract import HAND, NETWORK, RULE
 from .features import (BIN_DEG, FULL_LEFT, FULL_RIGHT, HALF_FOV_DEG, K_SCALE, LABELS,
                        MAX_RANGE, mirror, N_INPUTS, N_INPUTS_K, scan_features, with_curvature)
 from .model import balanced_accuracy, confusion, MLP, train
@@ -78,12 +78,25 @@ def memory_dropped(ranges, filled, rng, share, where='all'):
     return out, rows
 
 
-def without_curvature(paths):
-    """Return the datasets that do not store the curvature (bc_extract before 2026-12-04)."""
+def picked(d, source):
+    """
+    Return which samples of a dataset the source trains on.
+
+    'all' = Ray and the rule, never the network's own driving (extract NETWORK: learning
+    from it would feed its mistakes back; until 2026-12-04 it counted as the rule's).
+    """
+    src = d['source'] if 'source' in d.files else np.full(len(d['label']), HAND)
+    if source == 'all':
+        return src != NETWORK
+    return src == (HAND if source == 'hand' else RULE)
+
+
+def without_curvature(paths, source='all'):
+    """Return the datasets with samples of the source but no curvature (before 12-04)."""
     out = []
     for path in paths:
         with np.load(path) as d:
-            if 'curvature' not in d.files:
+            if 'curvature' not in d.files and picked(d, source).any():
                 out.append(path)
     return out
 
@@ -94,8 +107,9 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False)
 
     curvature: append the curvature input (features.with_curvature; every dataset needs it).
 
-    driving has one row (speed, turn radius, full-lock radius) per recording; nan where
-    not stored. source: 'all', 'hand' (Ray drove) or 'rule' (the corner rule drove).
+    driving has one row (speed, turn radius, full lock right, full lock left) per
+    recording, that source's when the dataset keeps it (stats_hand / stats_rule); nan
+    where not stored. source: 'all', 'hand' (Ray drove) or 'rule' (the corner rule drove).
     dropout: memory dropout share (module docstring); the copies are training rows;
     where: 'all' filled beams or only 'sides' (memory_dropped).
     val_dropped: (inputs, labels) of the validation scans with all filled beams removed,
@@ -106,9 +120,7 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False)
     vx, vy = [], []
     for path in paths:
         with np.load(path) as d:
-            src = d['source'] if 'source' in d.files else np.full(len(d['label']), HAND)
-            pick = np.ones(len(src), dtype=bool) if source == 'all' else (
-                src == (HAND if source == 'hand' else RULE))
+            pick = picked(d, source)
             if not pick.any():
                 continue
             is_train, is_val = block_split(d['t'])
@@ -138,7 +150,9 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False)
                 empty[filled[val_rows]] = np.inf
                 vx.append(inputs(empty, val_rows))
                 vy.append(label[val_rows])
-            driving.append([float(d[k]) if k in d.files else np.nan
+            own = 'stats_' + source
+            driving.append([float(v) for v in d[own]] if own in d.files else
+                           [float(d[k]) if k in d.files else np.nan
                             for k in ('speed', 'turn_radius', 'full_turn_radius',
                                       'full_turn_radius_left')])
             topics.add(str(d['scan_topic']) if 'scan_topic' in d.files else '/scan')
@@ -208,7 +222,7 @@ def main(argv=None):
                          'every dataset has it')
     args = ap.parse_args(argv)
 
-    missing = without_curvature(args.datasets)
+    missing = without_curvature(args.datasets, args.source)
     if missing and args.curvature != 'off':
         print('%s: %d of %d datasets have no curvature (bc_extract them again; runs without '
               '/odometry/filtered cannot have it): %s%s'

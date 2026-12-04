@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, DRIVEN, DRIVEN_1125,
                                       driven_for, FOLLOW, FULL_LEFT, FULL_RIGHT, HOLD, REWAIT,
-                                      STOP as CORNER_STOP, straight_trim_start, TURN)
+                                      SETTLE, STOP as CORNER_STOP, straight_trim_start, TURN)
 from wro2026_imitation.features import LEFT, RIGHT, STRAIGHT
 from wro2026_imitation.field_sim import (camera as camera_view, Car, DRIVEN_CMD_1125,
                                          DRIVEN_CURV_1125, Field, lidar, rect_field, wro_field)
@@ -785,3 +785,41 @@ def test_a_long_island_in_the_blind_spot_has_no_end_next_to_the_car():
                                               partial=True, camera=True, cam_max=0.5,
                                               timing='predict', predict=True)
     assert ok, (why, laps, policy.events)
+
+
+def test_the_island_stays_through_the_turn_and_goes_at_settle():
+    """
+    The in-turn checks need the island (island_mask, the round-the-corner check).
+
+    Until 2026-12-04 the lock cleared it, so the island mask added on 12-03 never reached
+    the turn (code review); kept past entry_dist while turning, gone once round the corner.
+    """
+    p = CornerPolicy('ccw')
+    p.on_odom(0.0, 0.0, 0.0)
+    p.island = (0.3, 0.2, 0.0, p.odo, True)
+    p._enter(TURN)
+    p.on_odom(0.5, 0.4, 1.2)                      # 0.64 m round: past entry_dist 0.6 m
+    assert p._island_now() is not None
+    px, py = p.island_points()
+    assert len(px) and p.island_mask(px, py) is not None
+    p._enter(SETTLE)
+    assert p.island is None and p._island_now() is None
+
+
+def test_the_trail_stays_short_while_the_car_stands():
+    """Standing 10 min at the EKF's 30 Hz grew it to 18 000 entries until 2026-12-04."""
+    p = CornerPolicy('ccw')
+    for _ in range(18000):
+        p.on_odom(0.0, 0.0, 0.0)
+    assert len(p.trail) <= 2
+    p.on_odom(0.03, 0.0, 0.0)
+    assert len(p.trail) <= 2 and p.curvature() == 0.0
+
+
+def test_a_swing_the_wrong_way_is_not_turning():
+    """No walls seen: turned counts from the heading at the lock, with its sign (cw here)."""
+    p = CornerPolicy('cw')
+    p.on_odom(0.0, 0.0, 0.0)
+    p._enter(TURN)
+    p.on_odom(0.02, 0.0, math.radians(3.0))      # the dead time: still 3 deg to the left
+    assert p._turned() == pytest.approx(-math.radians(3.0))

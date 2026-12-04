@@ -102,3 +102,19 @@ def test_bad_settings():
         TurnPredictor(k_full_left=-1.0)
     with pytest.raises(ValueError):
         TurnPredictor(wait=0.005, wait_step=0.01)
+
+
+def test_a_later_lock_ends_at_the_same_heading_with_sweep_from_now():
+    """
+    The corner rule ends its lock at a heading: a lock after driving on ends there too.
+
+    Counted from the later lock, a car on a small left turn ended 90 / 102 / 119 deg
+    after 0 / 0.1 / 0.25 m (code review, 2026-12-04).
+    """
+    old = TurnPredictor(k_straight=0.13)
+    now = TurnPredictor(k_straight=0.13, sweep_from_now=True)
+    sweep = math.radians(84.0)
+    ends = [math.degrees(now.path(1.0, 2.02, 2.02, w, None, sweep)[-1][2])
+            for w in (0.0, 0.1, 0.25)]
+    assert max(ends) - min(ends) < 1.0
+    assert math.degrees(old.path(1.0, 2.02, 2.02, 0.25, None, sweep)[-1][2]) > ends[0] + 10

@@ -38,6 +38,7 @@ With an ssl context the server speaks https only (see web_cert.py).
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 import threading
 from urllib.parse import parse_qs, urlparse
@@ -107,10 +108,16 @@ class WebTeleop:
             self.auto_cmd = (t, vx, wz)
 
     def auto_command(self, t):
-        """Policy command clamped to the limits, or (0, 0) if it is too old or missing."""
+        """
+        Policy command clamped to the limits, or (0, 0) if it is too old or missing.
+
+        Also (0, 0) when a value is not finite: min / max let NaN through, so a NaN wz
+        came out as full left lock (code review, 2026-12-04).
+        """
         with self.lock:
             cmd = self.auto_cmd
-        if cmd is None or t - cmd[0] > self.auto_timeout:
+        if (cmd is None or t - cmd[0] > self.auto_timeout
+                or not (math.isfinite(cmd[1]) and math.isfinite(cmd[2]))):
             return 0.0, 0.0
         vx = min(max(cmd[1], 0.0), self.max_speed)       # forward only, at most max_speed
         return vx, max(-vx / MIN_TURN_RADIUS, min(vx / FULL_LEFT_RADIUS, cmd[2]))

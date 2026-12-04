@@ -86,6 +86,11 @@ PARAMETERS = [
     ('min_turn_radius', 0.315, 'refuse to start below this commanded radius (m); the '
                                'firmware of 2026-12-01: left full lock 0.315 m (0.362 m driven), '
                                'right 0.35 m (0.292 m driven)'),
+    ('min_turn_radius_right', 0.35, 'refuse to start with a right full lock below this (m): '
+                                    'the firmware rejects right turns under 0.35 m'),
+    ('executed_topic', '/cmd_vel_out', 'what base_node executed: the straight trim learns '
+                                       'only while that is the straight of this node; empty = '
+                                       'always (dry runs and key driving then teach it too)'),
     ('stop_margin', 0.04, 'stop (latched until the phone 重置 finds a clear scan) when a '
                           'lidar point is this close to the car (m)'),
     ('memory_marks', False, 'true = the scan is scan_memory_node output: intensity 1 or 2 marks '
@@ -168,6 +173,10 @@ class BcNode(Node):
         if min(radius, full_radius, full_left) < p['min_turn_radius'] - 1e-3:
             raise ValueError('turn radius %.2f / %.2f / %.3f m is below min_turn_radius %.3f'
                              % (radius, full_radius, full_left, p['min_turn_radius']))
+        if full_radius < p['min_turn_radius_right'] - 1e-3:
+            raise ValueError('right full lock %.3f m is below min_turn_radius_right %.3f (a '
+                             'model trained on recordings with left full locks only?)'
+                             % (full_radius, p['min_turn_radius_right']))
         full_radius = max(full_radius, p['min_turn_radius'])
         full_left = max(full_left, p['min_turn_radius'])
         # what the car drives for each label at these radii (measured table, corner.py),
@@ -189,7 +198,8 @@ class BcNode(Node):
                              predict=bool(p['predict_stop']),
                              horizon=p['predict_horizon'],
                              full_turn_radius_left=full_left, driven=driven,
-                             straight_trim=straight_trim_start() if p['straight_trim'] else None)
+                             straight_trim=straight_trim_start() if p['straight_trim'] else None,
+                             trim_executed=bool(p['executed_topic']))
         self.memory_marks = bool(p['memory_marks'])
         self.policy = decide
         self.events_seen = 0
@@ -210,6 +220,8 @@ class BcNode(Node):
         self.create_subscription(LaserScan, 'scan', self._on_scan, qos_profile_sensor_data)
         if self.driver.needs_odom:
             self.create_subscription(Odometry, p['odom_topic'], self._on_odom, 20)
+        if self.driver.trim is not None and p['executed_topic']:
+            self.create_subscription(Twist, p['executed_topic'], self._on_executed, 20)
         self.create_subscription(Empty, 'bc/reset', self._on_reset, 10)
         self.create_timer(1.0 / p['rate'], self._tick)
         mode = ('PUBLISHING %s (base_node with enable_commands moves the car)' % p['cmd_topic']
@@ -242,6 +254,9 @@ class BcNode(Node):
         self.driver.on_odom(time.monotonic(), msg.pose.pose.position.x,
                             msg.pose.pose.position.y, yaw, msg.twist.twist.linear.x,
                             msg.twist.twist.angular.z)
+
+    def _on_executed(self, msg):
+        self.driver.on_executed(time.monotonic(), msg.linear.x, msg.angular.z)
 
     def _on_scan(self, msg):
         remembered = None
@@ -297,7 +312,9 @@ class BcNode(Node):
             self.last_reason = reason
 
     def publish(self, vx, wz):
-        """Publish one /cmd_vel."""
+        """Publish one /cmd_vel (zeros if a value is not finite)."""
+        if not (math.isfinite(vx) and math.isfinite(wz)):
+            vx = wz = 0.0
         msg = Twist()
         msg.linear.x = float(vx)
         msg.angular.z = float(wz)

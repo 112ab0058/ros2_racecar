@@ -205,39 +205,110 @@ def test_old_networks_get_the_old_inputs():
         assert d.command(0.05)[3] == OK          # no shape error either way
 
 
+class Straight:
+    """A policy that always says straight."""
+
+    takes_ranges = True
+
+    def __call__(self, r, a0, inc):
+        return STRAIGHT, None
+
+
+def drive_straight(d, t, x, n, dt, k, speed=0.1):
+    """Feed n odometry messages, dt s apart, of a car on curvature k (1/m); return (t, x)."""
+    for _ in range(n):
+        t, x = t + dt, x + speed * dt
+        d.on_odom(t, x, 0.0, 0.0, speed, speed * k)
+    return t, x
+
+
+def trimmed(**kw):
+    """Return a Driver that has decided straight, with the straight trim from -0.09 1/m."""
+    d = Driver(Straight(), 0.1, 0.75, straight_trim=-0.09, **kw)
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
+    d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
+    return d
+
+
 def test_the_straight_trim_learns_the_left_drift():
     """
-    Straight is sent as the trim curvature; held 0.5 s, the measured curvature moves it.
+    Straight is sent as the trim curvature, and the measured curvature moves it.
 
     The car drifts left (+0.13 1/m with wz 0, LOGBOOK 11-28): the trim goes right until
     the measured curvature is gone, and stays inside +-trim_limit.
     """
-    class Straight:
-        takes_ranges = True
-
-        def __call__(self, r, a0, inc):
-            return STRAIGHT, None
-    d = Driver(Straight(), 0.1, 0.75, straight_trim=-0.09)
+    d = trimmed()
     assert d.driven[STRAIGHT] == 0.0
-    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
-    d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
     vx, wz, decision, _ = d.command(0.01)
     assert decision == STRAIGHT and wz == pytest.approx(0.1 * -0.09)
-    t = 0.0
-    for _ in range(40):                       # still 0.03 1/m left: the trim moves right
-        t += 0.05
-        d.on_odom(t, 0.0, 0.0, 0.0, 0.1, 0.003)
+    t, x = drive_straight(d, 0.0, 0.0, 60, 1.0 / 30, 0.03)     # still 0.03 1/m left
     assert d.trim < -0.09
-    learnt = d.trim
-    d.on_odom(t + 0.05, 0.0, 0.0, 0.0, 0.1, 0.003)
-    assert d.trim < learnt                    # held long enough: every message counts
-    for _ in range(2000):
-        d.on_odom(t, 0.0, 0.0, 0.0, 0.1, 0.05)
+    drive_straight(d, t, x, 6000, 1.0 / 30, 0.4)
     assert d.trim == pytest.approx(-0.3)      # never past trim_limit
     plain = Driver(Straight(), 0.1, 0.5)
     plain.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
     plain.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
     assert plain.command(0.01)[1] == 0.0 and plain.trim is None
+
+
+def test_the_trim_learns_per_metre_not_per_message():
+    """The car's EKF sends 30 Hz, the 2-D field 10 Hz: the same drive, the same trim."""
+    fast, slow = trimmed(), trimmed()
+    drive_straight(fast, 0.0, 0.0, 90, 1.0 / 30, 0.05)
+    drive_straight(slow, 0.0, 0.0, 30, 1.0 / 10, 0.05)
+    assert fast.trim < -0.09 and fast.trim == pytest.approx(slow.trim, abs=2e-3)
+
+
+def test_the_trim_waits_until_the_steering_is_back():
+    """After right full lock the servo needs dead + 3.43 / 13 s: those samples do not count."""
+    d = trimmed()
+    t, x = drive_straight(d, 0.0, 0.0, 1, 0.01, -3.43)          # straight sent, still right
+    t, x = drive_straight(d, t, x, 18, 1.0 / 30, 0.03)          # 0.6 s
+    assert d.trim == -0.09
+    drive_straight(d, t, x, 30, 1.0 / 30, 0.03)
+    assert d.trim < -0.09
+
+
+def test_the_trim_learns_only_from_its_own_straight():
+    """
+    trim_executed: only while base_node executes this straight (bc_node: /cmd_vel_out).
+
+    Until 2026-12-04 Ray's keys (the rule still deciding straight) and dry runs taught it:
+    a full left key pulled it to -0.3 in 0.6 s (code review).
+    """
+    d = trimmed(trim_executed=True)
+    t, x = drive_straight(d, 0.0, 0.0, 60, 1.0 / 30, 0.05)
+    assert d.trim == -0.09                                      # nothing executed
+    for _ in range(60):                                         # Ray's key: full left
+        t, x = t + 1.0 / 30, x + 0.1 / 30
+        d.on_executed(t, 0.1, 0.1 / 0.315)
+        d.on_odom(t, x, 0.0, 0.0, 0.1, 0.1 * 3.17)
+    assert d.trim == -0.09
+    for _ in range(60):                                         # its own straight
+        t, x = t + 1.0 / 30, x + 0.1 / 30
+        d.on_executed(t, 0.1, 0.1 * d.trim)
+        d.on_odom(t, x, 0.0, 0.0, 0.1, 0.005)
+    assert d.trim < -0.09
+
+
+def test_odometry_that_is_not_finite_is_ignored():
+    """A NaN yaw rate made the trim NaN (sent as full left lock) and hid every wall."""
+    d = trimmed()
+    t, x = drive_straight(d, 0.0, 0.0, 30, 1.0 / 30, 0.03)
+    before, seen = d.trim, d.odom_time
+    d.on_odom(t + 0.03, x, 0.0, 0.0, 0.1, float('nan'))
+    assert d.trim == before and d.odom_time == seen and math.isfinite(d.k_now)
+
+
+def test_odometry_is_needed_for_the_curvature_the_trim_and_the_predicted_stop():
+    """Until 2026-12-04 only a policy with on_odom made bc_node subscribe (code review)."""
+    def net(x):
+        return STRAIGHT, None
+    assert not Driver(net, 0.1, 0.5).needs_odom
+    net.curvature = True
+    assert Driver(net, 0.1, 0.5).needs_odom
+    assert Driver(lambda x: (STRAIGHT, None), 0.1, 0.5, straight_trim=0.0).needs_odom
+    assert Driver(lambda x: (STRAIGHT, None), 0.1, 0.5, predict=True).needs_odom
 
 
 def test_a_curvature_network_gets_the_cars_curvature():
@@ -386,7 +457,9 @@ def test_predicted_stop_drives_along_a_wall_close_beside(gap, predict, latched):
     r = corridor(0.09 + gap, 0.3)
     d = Driver(always(STRAIGHT), 0.1, 0.5, stop_margin=0.0 if predict else 0.02,
                predict=predict)
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
     d.on_scan(0.0, r, 0.0, INC)
+    d.on_odom(0.1, 0.01, 0.0, 0.0, 0.1, 0.0)
     d.on_scan(0.1, r, 0.0, INC)                     # now with a command on its way
     assert (d.command(0.15)[3] == TOO_CLOSE) == latched
 
@@ -396,7 +469,9 @@ def test_predicted_stop_looks_5_cm_ahead(front, latched):
     """Straight on: a wall 4 cm ahead of the bumper is within the 5 cm horizon, 9 cm is not."""
     r = corridor(0.3, 0.3, front)
     d = Driver(always(STRAIGHT), 0.1, 0.5, stop_margin=0.0, predict=True)
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
     d.on_scan(0.0, r, 0.0, INC)
+    d.on_odom(0.1, 0.01, 0.0, 0.0, 0.1, 0.0)
     d.on_scan(0.1, r, 0.0, INC)
     assert (d.command(0.15)[3] == TOO_CLOSE) == latched
     if latched:
@@ -415,8 +490,9 @@ def test_predicted_stop_follows_the_rest_of_the_turn(front, latched):
     r = corridor(np.inf, np.inf, front)
     d = Driver(Turning(FULL_LEFT, (1.0, math.radians(80.0))), 0.1, 0.5, stop_margin=0.0,
                predict=True)
-    d.k_now = 2.48                                  # at full lock already
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.1 * 2.48)  # at full lock already (2.48 1/m)
     d.on_scan(0.0, r, 0.0, INC)
+    d.on_odom(0.1, 0.0, 0.0, 0.0, 0.1, 0.1 * 2.48)
     d.on_scan(0.1, r, 0.0, INC)
     assert (d.command(0.15)[3] == TOO_CLOSE) == latched
     assert d.nearest[1] > 0.2
@@ -426,7 +502,9 @@ def test_predicted_stop_while_the_policy_holds_the_car():
     """The policy says STOP (corner: blocked / done): only where the car is counts."""
     r = corridor(0.3, 0.3, 0.15)
     d = Driver(always(STOP), 0.1, 0.5, stop_margin=0.0, predict=True)
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     d.on_scan(0.0, r, 0.0, INC)
+    d.on_odom(0.1, 0.0, 0.0, 0.0, 0.0, 0.0)
     d.on_scan(0.1, r, 0.0, INC)
     assert d.command(0.15) == (0.0, 0.0, STOP, OK)
 

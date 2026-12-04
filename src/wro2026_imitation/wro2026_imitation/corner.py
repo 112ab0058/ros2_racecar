@@ -94,6 +94,7 @@ that went past it to the far walls (the island's silhouette), see there.
 decide(ranges, angle_min, angle_increment) -> (label, None); on_odom(x, y, yaw) feeds
 the heading and driven distance (EKF odometry).
 """
+import collections
 import math
 
 import numpy as np
@@ -293,7 +294,7 @@ class CornerPolicy:
         # the measured steering; also with timing 'ahead' it tells when a turn ends
         self.steering = TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
                                       steer_dead, steer_rate, speed,
-                                      k_straight=self.driven[STRAIGHT])
+                                      k_straight=self.driven[STRAIGHT], sweep_from_now=True)
         self.predictor = self.steering if timing == 'predict' else None
         self.armed_odo = None        # predict: driven distance when the wall end was last seen
         self.min_room = min_room
@@ -301,7 +302,7 @@ class CornerPolicy:
         self.decide_every = decide_every
         self.rewait_odo = None       # driven distance when the turn was paused (rewait)
         self.prediction = None       # predict: (room now, best room later, its wait) (m)
-        self.trail = []              # (driven distance, heading) of the last odometry
+        self.trail = collections.deque()   # (driven distance, heading), the last ~2 cm
         self.k_now = None            # curvature from the odometry's twist (1/m), if given
         self.last_label = STRAIGHT   # what the car is driving on (the last decision)
         self.sent = []               # (driven distance, label) of the recent decisions
@@ -368,9 +369,15 @@ class CornerPolicy:
             self.start = (x, y, yaw)
         self.pose = (x, y, yaw)
         self.k_now = wz / vx if vx is not None and wz is not None and vx > 0.05 else None
-        self.trail.append((self.odo, yaw))
+        if self.trail and self.odo - self.trail[-1][0] < 1e-3:
+            # standing (or creeping): one entry, not one per message. Until 2026-12-04 the
+            # trail grew all the time the car stood (30 Hz) and the first move after 10 min
+            # cleared 18 000 entries one by one: 0.36 s on a desktop (code review).
+            self.trail[-1] = (self.odo, yaw)
+        else:
+            self.trail.append((self.odo, yaw))
         while len(self.trail) > 2 and self.odo - self.trail[1][0] >= 0.02:
-            self.trail.pop(0)
+            self.trail.popleft()
 
     def curvature(self):
         """
@@ -473,7 +480,12 @@ class CornerPolicy:
             self.axis_seen = []
             self.corners += 1
             self.armed_odo = None
-            self.island = None
+            self.end_seen = None
+            # the island stays through turn / rewait / hold: the in-turn checks (_turn_inputs)
+            # need it to tell the island from the wall ahead. Until 2026-12-04 it was
+            # cleared here, so the island mask of 12-03 never reached them (code review).
+        if state == SETTLE:
+            self.island = None                   # round the corner: the next one has its own
             self.end_seen = None
         self.events.append((round(self.odo, 3), state + note))
 
@@ -778,8 +790,9 @@ class CornerPolicy:
 
     def _island_now(self):
         """Return the island (end, wall direction) in base_link now, or None if not kept."""
-        if self.island is not None and self.odo - self.island[3] > self.entry_dist:
-            self.island = None
+        if (self.island is not None and self.state not in (TURN, REWAIT, HOLD)
+                and self.odo - self.island[3] > self.entry_dist):
+            self.island = None          # not seen again: no corner (kept while turning)
         if self.island is None or self.pose is None:
             return None
         ex, ey, wyaw = self.island[:3]
@@ -934,9 +947,9 @@ class CornerPolicy:
     def _turned(self):
         """Return how far this turn has come (rad): from the walls before it, else the lock."""
         yaw = self.pose[2] if self.pose else self.mark_yaw
-        if self.turn_axis is None:
-            return abs(_wrap(yaw - self.mark_yaw))
-        return self.sign * _wrap(yaw - self.turn_axis)
+        # signed: a swing the wrong way in the steering's dead time is not progress
+        return self.sign * _wrap(yaw - (self.mark_yaw if self.turn_axis is None
+                                        else self.turn_axis))
 
     def _see_axis(self, heading):
         """
