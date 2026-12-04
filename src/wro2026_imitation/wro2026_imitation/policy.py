@@ -37,9 +37,9 @@ import numpy as np
 
 from .corner import DRIVEN, FULL_LEFT, FULL_RIGHT
 from .features import (BIN_DEG, curvature_of, HALF_FOV_DEG, LABELS, LABELS_3, LEFT, MAX_RANGE,
-                       N_BINS, N_INPUTS, N_INPUTS_K, RIGHT, scan_features, STRAIGHT,
-                       with_curvature)
-from .turn_predict import LASER_X, queued_of, remember, TurnPredictor
+                       MIN_SPEED_K, N_BINS, N_INPUTS, N_INPUTS_K, RIGHT, scan_features,
+                       STRAIGHT, with_curvature)
+from .turn_predict import LASER_X, LONG_AGO, queued_of, remember, TurnPredictor
 
 # Car outline seen from the lidar (m). R550_HARDWARE.md: rear axle to the front 0.24 m,
 # to the back 0.031 m, width 0.18 m; urdf: lidar 0.13 m in front of the rear axle.
@@ -413,6 +413,11 @@ class Driver:
         self.reason = NO_SCAN
         self.latched = False
         self.driven = dict(DRIVEN if driven is None else driven)
+        # STOP sends wz 0: the servo centres and the car would drive the untrimmed straight
+        # (the measured drift). Until 2026-12-05 STOP was left out of the commands sent, so
+        # after a stop the path still followed the command before it (code review).
+        self.k_zero = self.driven[STRAIGHT] if straight_trim is None else DRIVEN[STRAIGHT]
+        self.driven[STOP] = self.k_zero
         self.trim = straight_trim      # commanded curvature of straight (1/m), or None
         if straight_trim is not None:
             self.driven[STRAIGHT] = 0.0
@@ -423,6 +428,7 @@ class Driver:
         self.straight_hold = 0.0       # how long to wait from then (s)
         self.trim_odo = None           # driven distance at the last trim sample
         self.executed = None           # (time, vx, wz) base_node last executed
+        self.stop_since = None         # time the car began to stand with wz 0 sent
         # the same driven full-lock curvatures as the corner rule's predictor
         self.predictor = (TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
                                         speed=speed) if predict else None)
@@ -450,9 +456,35 @@ class Driver:
             self.odo += math.hypot(x - self.xy[0], y - self.xy[1])
         self.xy = (x, y)
         self.k_now = curvature_of(vx, wz, self.k_now)
+        self._centre_while_stopped(t, vx)
         self._learn_trim(t, vx, wz)
         if hasattr(self.decide, 'on_odom'):
             self.decide.on_odom(x, y, yaw, vx, wz)
+
+    def _centre_while_stopped(self, t, vx):
+        """
+        Centre the steering of a car standing with wz 0 sent (STOP, or base_node running 0).
+
+        After the steering's dead time and the servo's way back (steer_dead + |k_now -
+        k_zero| / steer_rate s) the curvature now is the centred one, and the commands sent
+        before the STOP act no more. The odometry cannot tell: a standing car's yaw rate /
+        speed stays at its last value (curvature_of), and the commands' ages are distances
+        driven, which do not grow while standing. Until 2026-12-05 a path after 重置 still
+        started on the curvature and the command from before the stop (code review).
+        """
+        zero_sent = bool(self.sent) and self.sent[-1][1] == STOP
+        zero_run = (self.executed is not None and t - self.executed[0] <= 0.2
+                    and self.executed[1] == 0.0 and self.executed[2] == 0.0)
+        if vx is None or abs(vx) > MIN_SPEED_K or not (zero_sent or zero_run):
+            self.stop_since = None
+            return
+        if self.stop_since is None:
+            self.stop_since = t
+        if t - self.stop_since >= (self.steer_dead
+                                   + abs(self.k_now - self.k_zero) / self.steer_rate):
+            self.k_now = self.k_zero
+            if zero_sent:
+                self.sent[:] = [(self.odo - LONG_AGO, STOP)]     # acting, nothing before it
 
     def on_executed(self, t, vx, wz):
         """Take the command base_node executed (/cmd_vel_out): trim_executed learns from it."""
@@ -508,7 +540,7 @@ class Driver:
         py = np.where(ok, rr * np.sin(a), np.nan)
         if not self.sent or self.sent[-1][1] == STOP:
             return self.predictor.gaps(px, py, np.zeros((1, 3)))
-        queued = queued_of(self.sent, self.odo, self.driven, skip=(STOP,))
+        queued = queued_of(self.sent, self.odo, self.driven)     # STOP: wz 0, centred
         plan = getattr(self.decide, 'planned_turn', lambda: None)()
         sign, sweep = plan if plan else (0.0, None)
         poses = None

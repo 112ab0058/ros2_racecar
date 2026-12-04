@@ -447,9 +447,11 @@ class CornerPolicy:
         Keeps the direction (also auto's, once decided) and the corner count. A corner
         stopped half way is not finished: drive it by hand first, the rule only sees
         corners ahead. The last decision counts as straight (the steering was moved by
-        hand or stopped).
+        hand or stopped), and the curvature is counted afresh: the heading change before
+        the stop is not the steering now (2026-12-05, code review).
         """
         self.state = FOLLOW
+        self.trail.clear()
         self.mark_odo = self.odo
         self.armed_odo = None
         self.prediction = None
@@ -943,6 +945,11 @@ class CornerPolicy:
         still = self._still_full() if planned else self._still_turns()
         return self.turn_rad - self._turned() - still
 
+    def _decision_turn(self):
+        """Return the heading (rad) one decision (decide_every s) turns at full lock."""
+        p = self.steering
+        return p.speed * self.decide_every * abs(p.k_full[1.0 if self.sign >= 0 else -1.0])
+
     def _turned(self):
         """Return how far this turn has come (rad): from the walls before it, else the lock."""
         yaw = self.pose[2] if self.pose else self.mark_yaw
@@ -1113,7 +1120,11 @@ class CornerPolicy:
             if label is not None:
                 return label
         if self.state == TURN:
-            if self._lock_left() > 0.0:
+            # end the lock on the scan nearest the planned end, not the first one past it:
+            # straight now or one decision later moves the end by one decision's turn at full
+            # lock (until 2026-12-05 the turns ended 0.4-1.8 deg late at 0.1 m/s, up to 5.7 at
+            # 0.3 m/s, which the stop's path and the room checks did not have; code review)
+            if self._lock_left() > 0.5 * self._decision_turn():
                 early = self._too_early(r, angles) if self.predictor is not None else None
                 if early is None:
                     return full

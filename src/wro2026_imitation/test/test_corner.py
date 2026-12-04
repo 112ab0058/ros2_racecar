@@ -235,10 +235,13 @@ def test_the_lock_ends_where_the_car_will_end_up_parallel(speed, still):
 
     Right full lock: 7.9 deg at 0.1 m/s, 23.9 deg at 0.3 m/s (TurnPredictor's dead time
     and servo rate). Until 2026-12-04 the lock ended at 80 deg measured whatever the speed.
+    Since 2026-12-05 on the scan nearest that end: with less than half of one decision's
+    turn left (1.0 deg at 0.1 m/s, 2.9 at 0.3 m/s).
     """
     policy = locked_right(speed)
-    assert turn_to(policy, -(90.0 - still - 1.0), speed) == FULL_RIGHT
-    assert turn_to(policy, -(90.0 - still + 1.0), speed) != FULL_RIGHT
+    half = math.degrees(0.5 * speed * 0.1 * 3.43)
+    assert turn_to(policy, -(90.0 - still - half - 0.5), speed) == FULL_RIGHT
+    assert turn_to(policy, -(90.0 - still - half + 0.5), speed) != FULL_RIGHT
     assert policy.state != TURN
 
 
@@ -409,8 +412,14 @@ def test_one_corner_ahead_cannot_serve_both_ways(ahead):
 
 @pytest.mark.parametrize('direction', ['ccw', 'cw'])
 def test_predicted_turn_both_ways_on_the_asymmetric_car(direction):
-    """Timing 'predict' (the default) passes both ways: each side has its own radius."""
-    ok, why, laps, clear, policy = drive_laps(direction, laps=2)
+    """
+    Timing 'predict' (the default) passes both ways: each side has its own radius.
+
+    The simulation stops once the car has turned laps x 360 deg. Since 2026-12-05 the turns
+    end within about 1 deg instead of 1-2 deg past: eight corners turn 714-717 deg, and 720
+    only came with the ninth lock (laps 1.95: stop after the eighth).
+    """
+    ok, why, laps, clear, policy = drive_laps(direction, laps=1.95)
     assert ok, (why, laps)
     assert clear > 0.02 and policy.corners == 8
 
@@ -665,6 +674,17 @@ def test_only_two_parallel_walls_tell_the_straights_direction():
             assert policy._straight_axis() == pytest.approx(math.radians(30.0), abs=0.01)
 
 
+def test_reset_counts_the_curvature_afresh():
+    """The heading change before a stop is not the steering after 重置 (code review)."""
+    policy = CornerPolicy('ccw')
+    for i in range(20):                                     # a left turn on the trail
+        policy.on_odom(0.01 * i, 0.0, 0.025 * i)
+    assert policy.curvature() > 2.0
+    policy.reset()
+    policy.on_odom(0.19, 0.0, 0.475)
+    assert policy.curvature() == 0.0                         # nothing driven since
+
+
 def test_turn_path_is_the_rules_own_prediction_while_turning():
     """turn_path(): the rest of the turn as the rule predicts it (Driver's predicted stop)."""
     following = CornerPolicy('cw')
@@ -679,6 +699,22 @@ def test_turn_path_is_the_rules_own_prediction_while_turning():
     angles = (np.arange(480) * INC + math.pi) % (2.0 * math.pi) - math.pi
     _, _, _, k0, k_cmd, queued, sweep = policy._turn_inputs(np.full(480, np.inf), angles)
     assert np.array_equal(p, policy.predictor.path(policy.sign, k0, k_cmd, 0.0, queued, sweep))
+
+
+@pytest.mark.parametrize('share, state', [(0.6, TURN), (0.4, SETTLE)])
+def test_the_lock_ends_on_the_scan_nearest_its_planned_end(share, state):
+    """
+    Straight when less than half of one more decision's turn is left, not when none is.
+
+    Each scan decides; ending on the first scan past the planned end turned 0.4-1.8 deg
+    too far at 0.1 m/s, up to 5.7 deg at 0.3 m/s (code review 2026-12-04).
+    """
+    policy = turning_cw()
+    policy._lock_left = lambda planned=False: share * policy._decision_turn()
+    label, _ = policy(turn_scan(0.10), 0.0, INC)
+    assert policy.state == state
+    assert (label == FULL_RIGHT) == (state == TURN)
+    assert policy._decision_turn() == pytest.approx(0.1 * 0.1 * 3.43)    # 2 deg at 0.1 m/s
 
 
 @pytest.mark.parametrize('end, state', [(0.30, REWAIT), (0.25, REWAIT), (0.20, TURN),

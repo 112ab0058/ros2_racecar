@@ -240,7 +240,13 @@ class PoseHistory:
             self.poses.popleft()
 
     def at(self, t, max_gap=0.2):
-        """Pose (x, y, yaw) at time t, interpolated; None if t is max_gap past either end."""
+        """
+        Pose (x, y, yaw) at time t, interpolated; None if t is max_gap past either end.
+
+        Also None inside a gap of more than max_gap between two poses (an odometry stall):
+        a straight line across it is wrong for a turning car, and since 2026-12-04 a frame
+        placed there also clears points (code review 2026-12-04).
+        """
         if not self.poses or t < self.poses[0][0] - max_gap or t > self.poses[-1][0] + max_gap:
             return None
         prev = self.poses[0]
@@ -248,6 +254,10 @@ class PoseHistory:
             return prev[1:]
         for cur in self.poses:
             if cur[0] >= t:
+                if cur[0] - t < 1e-9:
+                    return cur[1:]
+                if cur[0] - prev[0] > max_gap:
+                    return None
                 f = (t - prev[0]) / (cur[0] - prev[0])
                 da = math.atan2(math.sin(cur[3] - prev[3]), math.cos(cur[3] - prev[3]))
                 return (prev[1] + f * (cur[1] - prev[1]), prev[2] + f * (cur[2] - prev[2]),

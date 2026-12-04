@@ -269,6 +269,9 @@ def test_pose_history_interpolates_and_refuses_gaps():
     assert h.at(10.0) == pytest.approx((0.0, 0.0, math.radians(170)))
     assert h.at(10.25) == pytest.approx((0.01, 0.0, math.radians(-170)))   # newest, 0.15 s
     assert h.at(10.35) is None and h.at(9.7) is None
+    h.add(10.6, 0.02, 0.0, 0.0)                               # 0.5 s without odometry
+    assert h.at(10.35) is None                                # inside the gap: no guess
+    assert h.at(10.6) == pytest.approx((0.02, 0.0, 0.0))
     h.add(10.05, 9.0, 9.0, 0.0)                               # out of order: ignored
     h.add(13.0, 1.0, 0.0, 0.0)
     assert len(h.poses) == 1                                  # older than 2 s dropped

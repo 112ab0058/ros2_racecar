@@ -60,6 +60,25 @@ def test_rule_until_the_first_corner_is_done_then_the_network():
     assert d.direction == 'ccw' and d.corners == 1
 
 
+def test_a_first_corner_left_half_way_by_reset_is_not_the_rules():
+    """
+    重置 mid-corner: the rule is back in follow without ending the turn (Ray drives it).
+
+    Until 2026-12-05 the network took over on the next scan (code review 2026-12-04);
+    now only after a corner the rule turned and settled itself.
+    """
+    rule = ScriptedRule()
+    rule.script = (['follow'] * 2 + ['turn'] * 2 + ['follow'] * 3          # reset mid-turn
+                   + ['turn'] * 2 + ['settle'] * 2 + ['follow'] * 3)
+    d = RuleStart(rule, net_left)
+    r = np.full(BEAMS, 0.5, np.float32)
+    labels = [d(r, 0.0, INC)[0] for _ in range(14)]
+    assert labels[:11] == ([STRAIGHT] * 2 + [FULL_LEFT] * 2 + [STRAIGHT] * 3
+                           + [FULL_LEFT] * 2 + [STRAIGHT] * 2)
+    assert labels[11] == STRAIGHT and labels[12:] == [LEFT] * 2   # after the settled one
+    assert d.handed and rule.corners == 2
+
+
 def test_a_curvature_network_gets_the_cars_curvature_after_the_hand_over():
     seen = []
 

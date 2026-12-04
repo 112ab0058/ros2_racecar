@@ -14,10 +14,12 @@ mm wider than the car's left full lock, so the network's later corners will stil
 and then: this only takes the start away from it.
 
 RuleStart(rule, net) is a policy for policy.Driver: the rule (corner.CornerPolicy) decides
-until it has finished its first corner (corners >= 1 and back in state follow), then net
+until it has finished its first corner (turned and settled, back in state follow), then net
 (policy.model_policy) decides every scan. The hand-over is logged in the rule's events.
+A corner left half way by 重置 (the rule back in follow, Ray drives it by hand) is not one
+the rule finished: until 2026-12-05 the network took over on the next scan (code review).
 """
-from .corner import FOLLOW
+from .corner import FOLLOW, SETTLE
 from .features import curvature_of, scan_features, with_curvature
 
 NETWORK = 'network'      # state after the hand-over (policy.CORNER_TEXT)
@@ -36,6 +38,7 @@ class RuleStart:
         self.curvature = getattr(net, 'curvature', False)   # the net takes it (2026-12-04)
         self.k_now = 0.0            # the car's curvature (1/m), as Driver.on_odom
         self.handed = False
+        self.settled = False        # the rule ended a turn itself (state settle)
 
     @property
     def events(self):
@@ -81,7 +84,9 @@ class RuleStart:
             x = scan_features(ranges, unseen=self.unseen)
             return self.net(with_curvature(x, self.k_now) if self.curvature else x)
         label, probs = self.rule(ranges, angle_min, angle_increment)
-        if self.rule.corners >= 1 and self.rule.state == FOLLOW:
+        if self.rule.state == SETTLE:
+            self.settled = True
+        if self.settled and self.rule.corners >= 1 and self.rule.state == FOLLOW:
             self.handed = True
             self.rule.events.append((round(self.rule.odo, 3), 'handed to the network'))
         return label, probs

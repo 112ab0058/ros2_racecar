@@ -12,6 +12,7 @@ from wro2026_imitation.policy import (BAD_SCAN, BodyCheck, center_rule, check_mo
                                       inside_outline, model_policy, NO_ODOM, NO_SCAN, OK,
                                       side_word, STANDING_STATES, state_text, STOP, stop_kind,
                                       TOO_CLOSE)
+from wro2026_imitation.turn_predict import queued_of
 
 BEAMS = 480
 INC = 2.0 * math.pi / BEAMS
@@ -304,6 +305,35 @@ def test_the_trim_does_not_learn_while_stopped_turning_or_reversing(case):
     control = trimmed()
     drive_straight(control, 0.0, 0.0, 60, 1.0 / 30, 0.05)
     assert control.trim < -0.09
+
+
+def test_a_stopped_car_centres_its_steering_and_the_path_follows_it():
+    """
+    STOP sends wz 0: the servo centres; the commands before the stop act no more.
+
+    Until 2026-12-05 STOP was left out of the commands sent and the curvature stayed the
+    odometry's last one: a path after 重置 still turned with the full lock before the stop
+    (code review 2026-12-04).
+    """
+    labels = iter([FULL_LEFT, STOP])
+
+    def decide(x):
+        return next(labels, STOP), None
+    d = Driver(decide, 0.1, 0.5, stop_margin=0.0, predict=True)
+    k_full = d.driven[FULL_LEFT]
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.1 * k_full)          # at full left lock
+    d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)              # FULL_LEFT
+    d.on_odom(0.1, 0.01, 0.0, 0.0, 0.0, 0.0)                  # stopped
+    d.on_scan(0.1, corridor(0.3, 0.3), 0.0, INC)              # STOP
+    hold = d.steer_dead + abs(k_full - d.k_zero) / d.steer_rate
+    d.on_odom(0.11, 0.01, 0.0, 0.0, 0.0, 0.0)                 # standing with STOP sent
+    d.on_odom(0.11 + 0.8 * hold, 0.01, 0.0, 0.0, 0.0, 0.0)
+    assert d.k_now == pytest.approx(k_full)                   # not back yet
+    d.on_odom(0.11 + 1.1 * hold, 0.01, 0.0, 0.0, 0.0, 0.0)
+    assert d.k_now == d.k_zero == pytest.approx(0.13)         # centred: straight's drift
+    poses = d.predictor.drive_on(d.k_now, queued=queued_of(d.sent, d.odo, d.driven),
+                                 length=0.05)
+    assert abs(poses[-1][2]) < math.radians(0.5)              # was 8 deg of left lock
 
 
 def test_odometry_that_is_not_finite_is_ignored():
