@@ -3,9 +3,9 @@ import math
 
 import numpy as np
 import pytest
-from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, DRIVEN_1125, FOLLOW,
-                                      FULL_LEFT, FULL_RIGHT, HOLD, REWAIT,
-                                      STOP as CORNER_STOP, TURN)
+from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, DRIVEN, DRIVEN_1125,
+                                      driven_for, FOLLOW, FULL_LEFT, FULL_RIGHT, HOLD, REWAIT,
+                                      STOP as CORNER_STOP, straight_trim_start, TURN)
 from wro2026_imitation.features import LEFT, RIGHT, STRAIGHT
 from wro2026_imitation.field_sim import (camera as camera_view, Car, DRIVEN_CMD_1125,
                                          DRIVEN_CURV_1125, Field, lidar, rect_field, wro_field)
@@ -33,7 +33,8 @@ def start_pose(direction, island=0.80, start=0.05, lat=0.0, head=0.0):
 
 def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direction=None,
                partial=False, camera=False, car=None, start=0.05, lat=0.0, head=0.0,
-               cam_max=1.0, predict=False, field=None, **policy_kw):
+               cam_max=1.0, predict=False, field=None, turn_radius=0.5, trim=False,
+               **policy_kw):
     """
     Drive the corner policy around the field; return (ok, why, laps, min clearance, policy).
 
@@ -42,6 +43,8 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
     start, lat, head: start pose (start_pose); cam_max: the camera's max_range (m);
     policy_kw: CornerPolicy keyword arguments. predict: orin_auto.sh since 2026-11-26
     (stop when the path ahead touches, margins 0); else the outline + 2 cm rule.
+    turn_radius, trim: bc_node's small turns and straight trim (0.75 m and on since
+    2026-12-04): the rule and the Driver then drive with driven_for at those radii.
     field: another field_sim field (start on its bottom straight, laps timed by its size).
     """
     if field is None:
@@ -51,10 +54,13 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
         pose = field.start_pose(direction, start, lat, head)
         lap_time = max(50.0, 1.5 * field.centre_line() / 0.1)
     car = Car(*pose, **(car or {}))
+    if turn_radius != 0.5 or trim:
+        policy_kw['driven'] = driven_for(turn_radius, trimmed=trim)
     policy = CornerPolicy(policy_direction or direction, **policy_kw)
-    driver = Driver(policy, 0.1, 0.5, stop_margin=0.0 if predict else 0.02,
+    driver = Driver(policy, 0.1, turn_radius, stop_margin=0.0 if predict else 0.02,
                     full_turn_radius=0.35, full_turn_radius_left=0.315, predict=predict,
-                    driven=policy_kw.get('driven'))
+                    driven=policy_kw.get('driven'),
+                    straight_trim=straight_trim_start() if trim else None)
     mem = ScanMemory()
     rng = np.random.default_rng(seed)
     dt, t, vx, wz, turned, last, clear = 0.02, 0.0, 0.0, 0.0, 0.0, car.yaw, 9.0
@@ -94,6 +100,31 @@ def test_one_lap_each_way_with_the_blind_black_walls(direction):
     # 5: the next lap's first corner can lock just before the net heading reaches 360 deg
     # (since 2026-12-04 the turns end parallel to the walls, no longer 2-4 deg short)
     assert clear > 0.02 and policy.corners in (4, 5)
+
+
+def test_driven_for_other_radii_comes_from_the_measured_table():
+    """At the measured radii it is DRIVEN; 0.75 m small turns: in between, linear."""
+    assert driven_for() == pytest.approx(DRIVEN)
+    d = driven_for(0.75, trimmed=True)
+    assert d[STRAIGHT] == 0.0 and d[FULL_LEFT] == DRIVEN[FULL_LEFT]
+    assert d[LEFT] == pytest.approx(0.13 + (2.02 - 0.13) / 2.0 / 0.75)
+    assert d[RIGHT] == pytest.approx(0.13 + (-2.68 - 0.13) / 2.0 / 0.75)
+    assert straight_trim_start() == pytest.approx(-2.0 * 0.13 / (0.13 + 2.68))
+
+
+@pytest.mark.parametrize('direction', ['ccw', 'cw'])
+def test_a_lap_with_gentle_small_turns_and_the_straight_trim(direction):
+    """
+    bc_node since 2026-12-04: small turns 0.75 m, straight trimmed (the sim car drifts left).
+
+    2-D field, 5 fields x 24 starts: the heading on the straights 3.4-4.7 -> 2.6-3.7 deg,
+    left / right switches 2.2-3.4 -> 0.1-0.2 a metre, no more failures at 0.1 m/s.
+    """
+    ok, why, laps, clear, policy = drive_laps(direction, partial=True, camera=True,
+                                              cam_max=0.5, predict=True, turn_radius=0.75,
+                                              trim=True)
+    assert ok, (why, laps)
+    assert clear > 0.02
 
 
 @pytest.mark.parametrize('direction', ['ccw', 'cw'])

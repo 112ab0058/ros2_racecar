@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 from wro2026_imitation import extract
 from wro2026_imitation.dataset import (before_events, block_split, command_stats,
-                                       curvature_at, label_of, label_scans, NO_LABEL,
-                                       scene_moved)
+                                       curvature_at, full_lock_radii, label_of, label_scans,
+                                       NO_LABEL, scene_moved)
 from wro2026_imitation.features import (bin_beams, FULL_LEFT, FULL_RIGHT, K_SCALE, LABELS,
                                         LEFT, MAX_RANGE, mirror, N_BINS, N_INPUTS,
                                         N_INPUTS_K, RIGHT, scan_features, STRAIGHT,
@@ -173,6 +173,15 @@ def test_command_stats_are_the_driven_speed_and_radii():
     assert command_stats(vx, wz) == pytest.approx((0.1, 0.5, 0.35))
     stats = command_stats([0.1, 0.1], [0.0, 0.0])                  # never turned
     assert stats[0] == pytest.approx(0.1) and np.isnan(stats[1]) and np.isnan(stats[2])
+
+
+def test_full_lock_radii_keep_the_sides_apart():
+    """Left 0.315 m and right 0.35 m since 2026-12-01: one median would give 0.33 m."""
+    vx = [0.1] * 7
+    wz = [0.1 / 0.315] * 3 + [-0.1 / 0.35] * 3 + [0.0]
+    assert full_lock_radii(vx, wz) == pytest.approx((0.35, 0.315))
+    right, left = full_lock_radii([0.1, 0.1], [0.2, 0.0])     # no full lock either side
+    assert np.isnan(right) and np.isnan(left)
 
 
 def test_view_standing_still_while_driving_is_found():

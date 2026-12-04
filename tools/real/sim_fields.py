@@ -23,6 +23,7 @@ stop reason (too_close, blocked, hold).
 
     python tools/real/sim_fields.py [out.json] [--fields school,wro_wide] [--laps 3]
         [--workers N] [--direction auto] [--car new|1125] [--speed 0.1]
+        [--turn-radius 0.75] [--no-trim]
 
 --car: new (default) = left full lock commanded 0.315 m, 0.362 m driven (firmware of
 2026-12-01, floor 12-02); 1125 = the car before it (0.35 m commanded, 0.403 m driven).
@@ -30,6 +31,9 @@ stop reason (too_close, blocked, hold).
 school39: the school field with the 39 cm corridors Ray measured (tape, 11-26 / 11-28).
 w39 .. w60: the school field's 1.62 m inside with a smaller island, corridors 0.39-0.60 m
 (Ray 12-02: the island may shrink; which corridor allows which speed).
+--turn-radius (m): small turns, as bc_node's turn_radius (0.75 since 2026-12-04, 0.5
+before); --no-trim: straight sent as wz 0 (drifts left) instead of the Driver's learnt
+straight trim. The rule and the predicted stop use driven_for at these radii.
 
 2026-11-30 (ccw / cw laps of 12, the true direction; --direction auto gave the same):
   field       before (corner.py of 263d90f)     after (measured corridor, round-the-corner)
@@ -58,7 +62,9 @@ import numpy as np
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src')
 sys.path[:0] = [os.path.join(ROOT, 'wro2026_imitation'), os.path.join(ROOT, 'wro2026_lidar_n10p')]
 
-from wro2026_imitation.corner import CornerPolicy, DONE, DRIVEN_1125  # noqa: E402
+from wro2026_imitation.corner import (CornerPolicy, DONE, driven_for, STEER_CMD,  # noqa: E402
+                                      STEER_CMD_1125, STEER_CURV, STEER_CURV_1125,
+                                      straight_trim_start)
 from wro2026_imitation.field_sim import (camera as camera_view, Car, DRIVEN_CMD_1125,  # noqa: E402
                                          DRIVEN_CURV_1125, Field, l_field, lidar,
                                          rect_field, wro_field)
@@ -85,21 +91,25 @@ FIELDS = {
 }
 POSES = [(d, f, la, h) for d in ('ccw', 'cw') for f in (0.1, 0.4, 0.7)
          for la in (-0.03, 0.03) for h in (-4.0, 4.0)]
-# car: (Car keyword arguments, commanded left full-lock radius m, the rule's driven table)
-CARS = {'new': ({}, 0.315, None),
-        '1125': ({'driven': DRIVEN_CURV_1125, 'driven_cmd': DRIVEN_CMD_1125}, 0.35, DRIVEN_1125)}
+# car: (Car keyword arguments, commanded left full-lock radius m, the measured steering
+# table the rule knows: commanded -> driven curvature)
+CARS = {'new': ({}, 0.315, (STEER_CMD, STEER_CURV)),
+        '1125': ({'driven': DRIVEN_CURV_1125, 'driven_cmd': DRIVEN_CMD_1125}, 0.35,
+                 (STEER_CMD_1125, STEER_CURV_1125))}
 
 
 def drive(field, direction, start, lat, head, seed, laps, rule_direction=None, car='new',
-          speed=0.1):
+          speed=0.1, turn_radius=0.75, trim=True):
     """Drive the rule; return a dict (ok, why, laps, clearance, corners, where it ended)."""
-    car_kw, left, driven = CARS[car]
+    car_kw, left, table = CARS[car]
+    driven = driven_for(turn_radius, 0.35, left, trimmed=trim, table=table)
     car = Car(*field.start_pose(direction, start, lat, head), **car_kw)
     x0, y0, yaw0 = car.x, car.y, car.yaw
     policy = CornerPolicy(rule_direction or direction, timing='predict', stop_after_laps=laps,
                           driven=driven, speed=speed)
-    driver = Driver(policy, speed, 0.5, stop_margin=0.0, full_turn_radius=0.35,
-                    full_turn_radius_left=left, predict=True, driven=driven)
+    driver = Driver(policy, speed, turn_radius, stop_margin=0.0, full_turn_radius=0.35,
+                    full_turn_radius_left=left, predict=True, driven=driven,
+                    straight_trim=straight_trim_start(table) if trim else None)
     mem = ScanMemory()
     rng = np.random.default_rng(seed)
     lap_time = max(50.0 * 0.1 / speed, 1.5 * field.centre_line() / speed)
@@ -135,11 +145,13 @@ def drive(field, direction, start, lat, head, seed, laps, rule_direction=None, c
 
 def job(args):
     """One field x pose (for the process pool)."""
-    name, k, laps, rule_direction, car, speed = args
+    name, k, laps, rule_direction, car, speed = args[:6]
+    radius, trim = args[6:8] if len(args) >= 8 else (0.75, True)
     field = FIELDS[name]()
     d, f, la, h = POSES[k]
     side = field.island_pts[:, 0].max() - field.island_pts[:, 0].min()
-    out = drive(field, d, f * side, la, h, 100 + k, laps, rule_direction, car, speed)
+    out = drive(field, d, f * side, la, h, 100 + k, laps, rule_direction, car, speed,
+                radius, trim)
     out.update(field=name, dir=d, start=round(f * side, 2), lat=la, head=h)
     return out
 
@@ -175,15 +187,20 @@ def main():
                     help='processes (default: CPU count - 1)')
     ap.add_argument('--car', default='new', choices=sorted(CARS))
     ap.add_argument('--speed', type=float, default=0.1)
+    ap.add_argument('--turn-radius', type=float, default=0.75,
+                    help='small turns (m), as bc_node (0.5 before 2026-12-04)')
+    ap.add_argument('--no-trim', action='store_true',
+                    help='straight sent as wz 0 (before 2026-12-04)')
     a = ap.parse_args()
     names = [n for n in a.fields.split(',') if n]
-    jobs = [(n, k, a.laps, a.direction, a.car, a.speed) for n in names
-            for k in range(len(POSES))]
+    jobs = [(n, k, a.laps, a.direction, a.car, a.speed, a.turn_radius, not a.no_trim)
+            for n in names for k in range(len(POSES))]
     t0 = time.time()
     with multiprocessing.Pool(a.workers or max(1, (os.cpu_count() or 2) - 1)) as pool:
         runs = pool.map(job, jobs)
     report = {'laps': a.laps, 'direction': a.direction or 'true one', 'car': a.car,
-              'speed': a.speed, 'fields': {}}
+              'speed': a.speed, 'turn_radius': a.turn_radius, 'trim': not a.no_trim,
+              'fields': {}}
     for n in names:
         rs = [r for r in runs if r['field'] == n]
         report['fields'][n] = {'text': summary(n, rs), 'runs': rs}

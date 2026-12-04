@@ -302,6 +302,8 @@ FRESH=1 bash ~/racecar_ws/tools/orin_train.sh     # bc_extract 改過之後，�
 
 每次訓練的模型都留在 `~/r550_map/models/model_<時間>.npz`（加上 `.txt` 訓練紀錄），最新的一份複製到 `~/r550_map/model.npz`。換模型：把舊的那份複製回 `model.npz`。
 
+**規則改過之後只用新的趟次訓練**（2026-12-04）：啟動頁的按鈕用全部紀錄，舊規則的示範教的東西不一樣（轉彎結束、小轉彎半徑、左打滿都變了）。指定那幾趟：`bash ~/racecar_ws/tools/orin_train.sh rule ~/r550_map/<日期>_*_auto`。訓練紀錄要看到 `curvature input: yes`（網路有曲率輸入）和左右打滿分開的半徑。
+
 **場地之後的分析**（只讀，馬達不會轉；今晚的步驟見 [tasks/2026-11-26_field_night.md](tasks/2026-11-26_field_night.md)）：
 
 ```bash

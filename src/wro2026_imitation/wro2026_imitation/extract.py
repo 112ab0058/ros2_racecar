@@ -27,8 +27,8 @@ import sys
 
 import numpy as np
 
-from .dataset import (before_events, command_stats, curvature_at, label_scans, NO_LABEL,
-                      scene_moved)
+from .dataset import (before_events, command_stats, curvature_at, full_lock_radii,
+                      label_scans, NO_LABEL, scene_moved)
 from .features import LABELS, scan_features
 
 HAND, RULE = 0, 1
@@ -147,11 +147,14 @@ def extract(folder, scan_topic='auto', drop_before_stop=DROP_BEFORE_STOP):
     if not keep.any():
         return 0
     speed, radius, full = command_stats(bag['vx'], bag['wz'])
+    right, left = full_lock_radii(bag['vx'], bag['wz'])
     filled = bag.get('filled') or [np.zeros(len(r), dtype=bool) for r in ranges]
     filled = np.stack(filled)
-    print('%s: speed %.3f m/s, turn radius %.2f m, full lock %.2f m'
-          % (folder, speed, radius, full))
-    extra = {}
+    print('%s: speed %.3f m/s, turn radius %.2f m, full lock %.3f m right / %.3f m left'
+          % (folder, speed, radius, right, left))
+    # full_turn_radius: the right side's (bc_node's full_turn_radius); left on its own
+    extra = {'full_turn_radius_left': left}
+    full = right if np.isfinite(right) else full
     if len(bag.get('odom_t', ())):
         extra['curvature'] = curvature_at(scan_t, bag['odom_t'], bag['odom_vx'],
                                           bag['odom_wz'])[keep].astype(np.float32)

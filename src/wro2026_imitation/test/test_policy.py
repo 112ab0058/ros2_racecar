@@ -205,6 +205,41 @@ def test_old_networks_get_the_old_inputs():
         assert d.command(0.05)[3] == OK          # no shape error either way
 
 
+def test_the_straight_trim_learns_the_left_drift():
+    """
+    Straight is sent as the trim curvature; held 0.5 s, the measured curvature moves it.
+
+    The car drifts left (+0.13 1/m with wz 0, LOGBOOK 11-28): the trim goes right until
+    the measured curvature is gone, and stays inside +-trim_limit.
+    """
+    class Straight:
+        takes_ranges = True
+
+        def __call__(self, r, a0, inc):
+            return STRAIGHT, None
+    d = Driver(Straight(), 0.1, 0.75, straight_trim=-0.09)
+    assert d.driven[STRAIGHT] == 0.0
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
+    d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
+    vx, wz, decision, _ = d.command(0.01)
+    assert decision == STRAIGHT and wz == pytest.approx(0.1 * -0.09)
+    t = 0.0
+    for _ in range(40):                       # still 0.03 1/m left: the trim moves right
+        t += 0.05
+        d.on_odom(t, 0.0, 0.0, 0.0, 0.1, 0.003)
+    assert d.trim < -0.09
+    learnt = d.trim
+    d.on_odom(t + 0.05, 0.0, 0.0, 0.0, 0.1, 0.003)
+    assert d.trim < learnt                    # held long enough: every message counts
+    for _ in range(2000):
+        d.on_odom(t, 0.0, 0.0, 0.0, 0.1, 0.05)
+    assert d.trim == pytest.approx(-0.3)      # never past trim_limit
+    plain = Driver(Straight(), 0.1, 0.5)
+    plain.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
+    plain.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
+    assert plain.command(0.01)[1] == 0.0 and plain.trim is None
+
+
 def test_a_curvature_network_gets_the_cars_curvature():
     """Networks with the curvature input (2026-12-04): the Driver appends Driver.k_now."""
     seen = []

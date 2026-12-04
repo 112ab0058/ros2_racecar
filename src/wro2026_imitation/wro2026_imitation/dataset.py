@@ -75,6 +75,24 @@ def command_stats(cmd_vx, cmd_wz):
             float(np.median(radius[full])) if full.any() else float('nan'))
 
 
+def full_lock_radii(cmd_vx, cmd_wz):
+    """
+    Return the full-lock radius (m) of each side: (right, left), medians; nan if never.
+
+    Since the firmware of 2026-12-01 the sides differ (left 0.315 m, right 0.35 m
+    commanded); command_stats' one median of both would hand bc_node a right full lock
+    below what the firmware takes on that side.
+    """
+    vx, wz = np.asarray(cmd_vx, dtype=float), np.asarray(cmd_wz, dtype=float)
+    turning = (vx >= MIN_FORWARD) & (np.abs(wz) > MIN_TURN)
+    radius = np.full(len(vx), np.inf)
+    radius[turning] = vx[turning] / np.abs(wz[turning])
+    full = turning & (radius < FULL_SPLIT)
+    right, left = full & (wz < 0), full & (wz > 0)
+    return (float(np.median(radius[right])) if right.any() else float('nan'),
+            float(np.median(radius[left])) if left.any() else float('nan'))
+
+
 def scene_moved(t, features, window=1.0, min_change=0.02, max_range=3.0):
     """
     Return, per scan, True if the lidar's view changed since the scan `window` s earlier.

@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Orin: full-lock turning radius ON THE FLOOR. MAKES THE CAR DRIVE (circles at 0.1 m/s).
 #
-#   bash ~/racecar_ws/tools/orin_floor_turns.sh
+#   bash ~/racecar_ws/tools/orin_floor_turns.sh          (full lock, 4 circles)
+#   bash ~/racecar_ws/tools/orin_floor_turns.sh small    (small turns 0.75 m, 4 arcs)
+#
+# small (2026-12-04): the small turns bc_node sends since 2026-12-04 (turn_radius 0.75 m,
+# for smoother straights). The rule and the predicted stop use the curvature those drive,
+# interpolated from the measured 0.5 m and straight values (corner.driven_for: 0.72 m
+# left, 0.57 m right); this measures it. 10 s per step: 4 s to settle, then the arc; no
+# full circle needed (a left arc moves the car about 0.9 m forward and 0.4 m left).
 #
 # Why (2026-12-01): the new firmware (vendor build 1201b) lets left turns go down to a
 # commanded 0.315 m (right-front wheel 0.349 rad). In the air the front wheels turn
@@ -30,7 +37,9 @@ set -o pipefail
 MAX_VX=0.12
 V=0.1
 RUN_LIMIT=600
-OUT="$HOME/r550_floor_turns/$(date +%Y%m%d_%H%M%S)"
+MODE="${1:-full}"
+case "$MODE" in full|small) ;; *) echo "mode $MODE: full or small"; exit 1 ;; esac
+OUT="$HOME/r550_floor_turns/$(date +%Y%m%d_%H%M%S)_$MODE"
 mkdir -p "$OUT"
 
 source /opt/ros/jazzy/setup.bash
@@ -53,7 +62,7 @@ stop_base() {
 }
 trap stop_base EXIT
 
-echo "R550 地面打滿轉圈 $(date)" | tee "$OUT/report.txt"
+echo "R550 地面轉圈（$MODE） $(date)" | tee "$OUT/report.txt"
 echo "限制：車速 $V m/s（上限 $MAX_VX）、每步最多 20 s、全程最多 $RUN_LIMIT s；停車：Enter（結束這一步）、q + Enter、Ctrl+C、把車拿起來或 Motor 開關 OFF" \
     | tee -a "$OUT/report.txt"
 read -r -p "車在平的地上、周圍 1.5 m × 1.5 m 淨空、輪子上沒有棍子、人在車旁？輸入 YES： " a
@@ -83,8 +92,8 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import BatteryState, Imu
 
-OUT, V = sys.argv[1], float(sys.argv[2])
-STEP_S = 20.0           # s per step (a 0.37 m circle at 0.1 m/s takes 23 s)
+OUT, V, MODE = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+STEP_S = 20.0 if MODE == 'full' else 10.0   # s per step (a 0.37 m circle at 0.1 m/s: 23 s)
 SETTLE_S = 4.0          # s from the command to the steady part (speed ramp + steering)
 STILL_S = 3.0           # s standing still first: the gyro bias (ZUPT) settles
 
@@ -93,6 +102,9 @@ STEPS = [('左打滿（新，半徑 0.315 m）', 0.315),
          ('左打滿（現在程式用的，半徑 0.35 m）', 0.35),
          ('右打滿（半徑 0.35 m）', -0.35),
          ('左打滿（新，0.315 m，再一次）', 0.315)]
+if MODE == 'small':
+    STEPS = [('左小轉彎（半徑 0.75 m）', 0.75), ('右小轉彎（半徑 0.75 m）', -0.75),
+             ('左小轉彎（0.75 m，再一次）', 0.75), ('右小轉彎（0.75 m，再一次）', -0.75)]
 
 
 class Turns(Node):
@@ -262,6 +274,6 @@ def main():
 main()
 EOF
 
-python3 "$OUT/turns.py" "$OUT" "$V"
+python3 "$OUT/turns.py" "$OUT" "$V" "$MODE"
 stop_base
 echo "RESULT_DIR=$OUT" | tee -a "$OUT/report.txt"

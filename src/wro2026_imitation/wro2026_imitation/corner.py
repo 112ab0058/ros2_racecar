@@ -127,6 +127,39 @@ ISLAND_ACROSS = 0.06
 DRIVEN = {STRAIGHT: 0.13, LEFT: 2.02, RIGHT: -2.68, FULL_LEFT: 2.76, FULL_RIGHT: -3.43}
 DRIVEN_1125 = {**DRIVEN, FULL_LEFT: 2.48}           # left full lock 0.35 m (until 12-02)
 
+# The same measurements as (commanded curvature, driven curvature) pairs (1/m), for other
+# radii (driven_for): linear in between, as field_sim.Car drives (DRIVEN_CMD / DRIVEN_CURV).
+# The 2026-12-01 air test supports it for the small turns: the front wheels at a 1.0 m
+# left command stood at 8.4 / 10.0 deg, between straight and the 0.5 m turn's 15.4 / 16.4.
+STEER_CMD = (-1.0 / 0.35, -2.0, 0.0, 2.0, 1.0 / 0.315)
+STEER_CURV = (-3.43, -2.68, 0.13, 2.02, 2.76)
+STEER_CMD_1125 = (-1.0 / 0.35, -2.0, 0.0, 2.0, 1.0 / 0.35)
+STEER_CURV_1125 = (-3.43, -2.68, 0.13, 2.02, 2.48)
+
+
+def driven_for(turn_radius=0.5, full_right=0.35, full_left=0.315, trimmed=False,
+               table=(STEER_CMD, STEER_CURV)):
+    """
+    Return the curvature (1/m) the car drives for each label at these commanded radii (m).
+
+    From the measured table (STEER_CMD / STEER_CURV), linear in between; turn_radius 0.5,
+    full_right 0.35, full_left 0.315 give DRIVEN. trimmed: straight is sent with the drift
+    trim (policy.Driver straight_trim), so it drives straight (0).
+    """
+    cmd, curv = table
+
+    def at(k):
+        return float(np.interp(k, cmd, curv))
+    return {STRAIGHT: 0.0 if trimmed else at(0.0), LEFT: at(1.0 / turn_radius),
+            RIGHT: at(-1.0 / turn_radius), FULL_LEFT: at(1.0 / full_left),
+            FULL_RIGHT: at(-1.0 / full_right)}
+
+
+def straight_trim_start(table=(STEER_CMD, STEER_CURV)):
+    """Return the commanded curvature (1/m) that drives straight by the table: about -0.09."""
+    cmd, curv = table
+    return float(np.interp(0.0, curv, cmd))
+
 
 def _wrap(a):
     return (a + math.pi) % (2.0 * math.pi) - math.pi

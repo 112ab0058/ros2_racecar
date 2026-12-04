@@ -60,7 +60,7 @@ from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Empty, Float32MultiArray, Int8, String
 
-from .corner import CornerPolicy, FULL_LEFT, FULL_RIGHT
+from .corner import CornerPolicy, driven_for, FULL_LEFT, FULL_RIGHT, straight_trim_start
 from .features import LABELS
 from .model import MLP
 from .policy import (BodyCheck, center_policy, check_model, Driver, model_policy, OK,
@@ -77,7 +77,11 @@ PARAMETERS = [
                          'needs odometry and the filled scan'),
     ('publish_cmd', False, 'false = only bc/decision, no /cmd_vel; true = drive'),
     ('speed', 0.0, 'm/s; 0 = speed of the recordings (model) or 0.1 (center)'),
-    ('turn_radius', 0.0, 'm; 0 = radius of the recordings (model) or 0.5 (center)'),
+    ('turn_radius', 0.0, 'm; small turns. 0 = radius of the recordings (model), 0.75 '
+                         '(corner, 2026-12-04: smoother straights than 0.5) or 0.5 (center)'),
+    ('straight_trim', True, 'straight drives straight: sent as a small right curvature that '
+                            'learns the left drift on the way (Driver straight_trim, '
+                            '2026-12-04); false = wz 0 (drifts ~1 deg left)'),
     ('max_speed', 0.15, 'refuse to start above this speed (m/s)'),
     ('min_turn_radius', 0.315, 'refuse to start below this commanded radius (m); the '
                                'firmware of 2026-12-01: left full lock 0.315 m (0.362 m driven), '
@@ -126,6 +130,7 @@ class BcNode(Node):
              for name, default, _ in PARAMETERS}
         speed, radius = p['speed'], p['turn_radius']
         full_radius = p['full_turn_radius']
+        model_left = None
         about = ''
         if p['policy'] == 'model':
             if not p['model']:
@@ -135,29 +140,21 @@ class BcNode(Node):
             decide = model_policy(model)
             speed = speed or meta.get('speed') or 0.0
             radius = radius or meta.get('turn_radius') or 0.0
-            # full lock: the recordings' radius, as speed and turn radius (2026-11-25)
+            # full lock: the recordings' radius, as speed and turn radius (2026-11-25);
+            # right and left apart since 2026-12-04 (models before: one, both sides 0.35)
             full_radius = meta.get('full_turn_radius') or full_radius
+            model_left = meta.get('full_turn_radius_left')
             about = (' (%s, %d labels, trained %s from %s, %s samples, validation %.0f %%%s)'
                      % (p['model'], len(meta.get('labels', ())), meta.get('trained', '?'),
                         meta.get('source', 'hand'), meta.get('samples', '?'),
                         100.0 * meta.get('val_accuracy', float('nan')),
                         ', curvature input' if decide.curvature else ''))
-            if p['rule_start']:
-                rule = CornerPolicy(p['direction'], corner_ahead=p['corner_ahead'],
-                                    turn_deg=p['turn_deg'], entry_offset=p['entry_offset'],
-                                    timing=p['timing'], speed=speed or 0.1)
-                decide = RuleStart(rule, decide)
-                about += ('; the corner rule (%s, timing %s) drives the start and the first '
-                          'corner' % (p['direction'], p['timing']))
         elif p['policy'] == 'center':
             decide = center_policy(p['front_dist'], p['side_margin'])
             speed, radius = speed or 0.1, radius or 0.5
         elif p['policy'] == 'corner':
-            speed, radius = speed or 0.1, radius or 0.5
-            decide = CornerPolicy(p['direction'], corner_ahead=p['corner_ahead'],
-                                  turn_deg=p['turn_deg'], entry_offset=p['entry_offset'],
-                                  timing=p['timing'], speed=speed,
-                                  stop_after_laps=int(p['laps']))
+            speed, radius = speed or 0.1, radius or 0.75
+            decide = None                      # the rule: below, once the radii are known
         else:
             raise ValueError("policy must be 'model', 'center' or 'corner', not %r"
                              % p['policy'])
@@ -165,15 +162,34 @@ class BcNode(Node):
             raise ValueError('speed %.3f m/s is not in (0, max_speed %.2f]; set speed:='
                              % (speed, p['max_speed']))
         full_left = p['full_turn_radius_left'] or full_radius
+        if p['policy'] == 'model' and model_left:
+            full_left = model_left
         # 1 mm tolerance: a recorded full lock is 0.1 / 0.2857 = 0.35 m give or take rounding
         if min(radius, full_radius, full_left) < p['min_turn_radius'] - 1e-3:
             raise ValueError('turn radius %.2f / %.2f / %.3f m is below min_turn_radius %.3f'
                              % (radius, full_radius, full_left, p['min_turn_radius']))
+        full_radius = max(full_radius, p['min_turn_radius'])
+        full_left = max(full_left, p['min_turn_radius'])
+        # what the car drives for each label at these radii (measured table, corner.py),
+        # for the rule's predictions and the predicted stop alike
+        driven = driven_for(radius, full_radius, full_left, trimmed=bool(p['straight_trim']))
+
+        def rule(**kw):
+            return CornerPolicy(p['direction'], corner_ahead=p['corner_ahead'],
+                                turn_deg=p['turn_deg'], entry_offset=p['entry_offset'],
+                                timing=p['timing'], speed=speed, driven=driven, **kw)
+        if p['policy'] == 'corner':
+            decide = rule(stop_after_laps=int(p['laps']))
+        elif p['policy'] == 'model' and p['rule_start']:
+            decide = RuleStart(rule(), decide)
+            about += ('; the corner rule (%s, timing %s) drives the start and the first '
+                      'corner' % (p['direction'], p['timing']))
         self.driver = Driver(decide, speed, radius, p['stop_margin'], p['scan_timeout'],
-                             max(full_radius, p['min_turn_radius']), p['memory_margin'],
+                             full_radius, p['memory_margin'],
                              predict=bool(p['predict_stop']),
                              horizon=p['predict_horizon'],
-                             full_turn_radius_left=max(full_left, p['min_turn_radius']))
+                             full_turn_radius_left=full_left, driven=driven,
+                             straight_trim=straight_trim_start() if p['straight_trim'] else None)
         self.memory_marks = bool(p['memory_marks'])
         self.policy = decide
         self.events_seen = 0
@@ -208,10 +224,13 @@ class BcNode(Node):
                 if p['predict_stop'] else 'by the outline where the car is')
         self.get_logger().warn('%s; policy %s, speed %.3f m/s, turn radius %.2f m, full lock '
                                '%.3f m left / %.2f m right; too_close %s, margins %.3f m '
-                               'measured / %.3f m remembered' % (
+                               'measured / %.3f m remembered; %s' % (
                                    mode, policy, speed, radius,
                                    self.driver.speed / self.driver.full_wz_left, full_radius,
-                                   stop, p['stop_margin'], p['memory_margin']))
+                                   stop, p['stop_margin'], p['memory_margin'],
+                                   'straight trim from %+.3f 1/m' % self.driver.trim
+                                   if self.driver.trim is not None else 'no straight trim'))
+        self.trim_logged = self.driver.trim
 
     def _on_odom(self, msg):
         q = msg.pose.pose.orientation
@@ -266,6 +285,10 @@ class BcNode(Node):
         if self.publish_cmd:
             self.publish(vx, wz)
         self.counts[decision] += 1
+        trim = self.driver.trim
+        if trim is not None and abs(trim - self.trim_logged) >= 0.02:
+            self.get_logger().info('straight trim %+.3f 1/m (learnt on the straights)' % trim)
+            self.trim_logged = trim
         if reason != self.last_reason:     # rclpy: one severity per logging call site
             if reason == OK:
                 self.get_logger().info('state: ok')
@@ -291,8 +314,9 @@ class BcNode(Node):
                  STOP: 'stop'}
         print('bc_node decisions: ' + ', '.join(
             '%s %.0f %%' % (names[k], 100.0 * self.counts[k] / total)
-            for k in (0, 1, 2, FULL_LEFT, FULL_RIGHT, STOP)) + ' (%d ticks)' % total,
-            flush=True)
+            for k in (0, 1, 2, FULL_LEFT, FULL_RIGHT, STOP)) + ' (%d ticks)' % total
+            + ('; straight trim %+.3f 1/m' % self.driver.trim
+               if self.driver.trim is not None else ''), flush=True)
 
 
 def _interrupt(signum, frame):

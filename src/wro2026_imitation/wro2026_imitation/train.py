@@ -139,7 +139,8 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False)
                 vx.append(inputs(empty, val_rows))
                 vy.append(label[val_rows])
             driving.append([float(d[k]) if k in d.files else np.nan
-                            for k in ('speed', 'turn_radius', 'full_turn_radius')])
+                            for k in ('speed', 'turn_radius', 'full_turn_radius',
+                                      'full_turn_radius_left')])
             topics.add(str(d['scan_topic']) if 'scan_topic' in d.files else '/scan')
     if not xs:
         return None
@@ -231,7 +232,8 @@ def main(argv=None):
         print('WARNING: the recordings used different scan topics: %s' % ', '.join(topics))
     speed = recorded(driving[:, 0], 'speed')
     radius = recorded(driving[:, 1], 'turn radius')
-    full = recorded(driving[:, 2], 'full-lock radius')
+    full = recorded(driving[:, 2], 'full-lock radius (right)')
+    full_left = recorded(driving[:, 3], 'full-lock radius (left)')
     if not is_train.any() or not is_val.any():
         print('not enough data to split into training and validation')
         return 1
@@ -265,7 +267,8 @@ def main(argv=None):
 
     model.save(args.output, half_fov_deg=HALF_FOV_DEG, bin_deg=BIN_DEG, max_range=MAX_RANGE,
                labels=LABELS, hidden=hidden, speed=speed, turn_radius=radius,
-               full_turn_radius=full, scan_topics=topics, source=args.source,
+               full_turn_radius=full, full_turn_radius_left=full_left,
+               scan_topics=topics, source=args.source,
                mirror=args.mirror, samples=int(len(y)), unseen=True,
                curvature=bool(curvature), k_scale=K_SCALE,
                memory_dropout=float(args.memory_dropout),
