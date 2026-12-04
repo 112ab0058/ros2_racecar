@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 import pytest
-from wro2026_imitation.turn_predict import LASER_X, TurnPredictor
+from wro2026_imitation.turn_predict import LASER_X, queued_of, remember, TurnPredictor
 
 
 def corner(xc, sign, w=0.40, d=0.003):
@@ -118,3 +118,14 @@ def test_a_later_lock_ends_at_the_same_heading_with_sweep_from_now():
             for w in (0.0, 0.1, 0.25)]
     assert max(ends) - min(ends) < 1.0
     assert math.degrees(old.path(1.0, 2.02, 2.02, 0.25, None, sweep)[-1][2]) > ends[0] + 10
+
+
+def test_the_sent_commands_keep_what_is_on_its_way_and_the_one_before():
+    """Keep the commands the corner rule and the predicted stop use (remember, queued_of)."""
+    sent = []
+    for odo, label in ((0.0, 'a'), (0.02, 'a'), (0.05, 'b'), (0.2, 'c'), (0.21, 'd')):
+        remember(sent, odo, label)
+    # 'a' acts already and is gone; 'b' too, but the steering still turns to it
+    assert sent == [(0.05, 'b'), (0.2, 'c'), (0.21, 'd')]
+    queued = queued_of(sent, 0.25, {'b': 1.0, 'c': 2.0, 'd': 3.0}, skip=('c',))
+    assert queued == [(pytest.approx(0.2), 1.0), (pytest.approx(0.04), 3.0)]

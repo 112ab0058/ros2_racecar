@@ -10,7 +10,7 @@ from wro2026_imitation.features import (bin_beams, FULL_LEFT, FULL_RIGHT, K_SCAL
                                         N_INPUTS_K, RIGHT, scan_features, STRAIGHT,
                                         with_curvature)
 from wro2026_imitation.model import balanced_accuracy, confusion, MLP, train
-from wro2026_imitation.policy import check_model
+from wro2026_imitation.policy import check_model, Driver, model_policy
 from wro2026_imitation.train import class_weights, main, memory_dropped, mirrored
 
 BEAMS = 480
@@ -394,15 +394,16 @@ def test_train_command_end_to_end(tmp_path, capsys):
     data = str(tmp_path / 'dataset.npz')
     np.savez(data, ranges=np.stack(ranges), label=np.array(labels, np.int8),
              t=np.arange(1500) * 0.1, source=np.zeros(1500, np.int8), speed=0.1,
-             turn_radius=0.5, full_turn_radius=0.35, scan_topic='/scan_filled',
-             filled=np.zeros((1500, BEAMS), dtype=bool))
+             turn_radius=0.5, full_turn_radius=0.35, full_turn_radius_left=0.315,
+             scan_topic='/scan_filled', filled=np.zeros((1500, BEAMS), dtype=bool))
     out = str(tmp_path / 'model.npz')
     assert main([data, '-o', out, '--epochs', '80']) == 0
     model, meta = MLP.load(out)
     check_model(model, meta)                    # bc_node will accept it
     assert meta['labels'] == list(LABELS) and meta['source'] == 'all'
-    driving = (meta['speed'], meta['turn_radius'], meta['full_turn_radius'])
-    assert driving == pytest.approx((0.1, 0.5, 0.35))
+    driving = (meta['speed'], meta['turn_radius'], meta['full_turn_radius'],
+               meta['full_turn_radius_left'])
+    assert driving == pytest.approx((0.1, 0.5, 0.35, 0.315))    # bc_node drives these
     assert meta['val_accuracy'] > 0.9 and meta['scan_topics'] == ['/scan_filled']
     assert model.w[0].shape[0] == N_INPUTS and meta['unseen'] is True
     r = np.full((1, BEAMS), 2.5, dtype=np.float32)
@@ -422,7 +423,7 @@ def test_train_learns_from_the_curvature_what_the_scan_cannot_tell(tmp_path, cap
 
     Only the curvature tells them apart (2026-12-04: the corner rule ends its lock from
     the steering's state). 'auto' takes it because the dataset has it; bc_node's check
-    accepts the model and the Driver feeds it (policy.model_policy: curvature).
+    accepts the model and the Driver feeds it the car's curvature from the odometry.
     """
     rng = np.random.default_rng(2)
     n = 1200
@@ -443,6 +444,11 @@ def test_train_learns_from_the_curvature_what_the_scan_cannot_tell(tmp_path, cap
     x = scan_features(r)
     assert model.predict(with_curvature(x, 2.76))[0] == FULL_LEFT
     assert model.predict(with_curvature(x, 0.0))[0] == STRAIGHT
+    driver = Driver(model_policy(model), 0.1, 0.5)            # as bc_node drives it
+    for t, wz in ((0.0, 0.276), (0.1, 0.0)):
+        driver.on_odom(t, 0.0, 0.0, 0.0, 0.1, wz)
+        driver.on_scan(t, r, 0.0, 2.0 * np.pi / BEAMS)
+        assert driver.label == (FULL_LEFT if wz else STRAIGHT)
     assert 'curvature input: yes' in capsys.readouterr().out
     assert main([data, '-o', out, '--epochs', '5', '--curvature', 'off']) == 0
     assert MLP.load(out)[0].w[0].shape[0] == N_INPUTS

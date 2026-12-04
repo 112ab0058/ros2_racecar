@@ -125,12 +125,8 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False)
                 continue
             is_train, is_val = block_split(d['t'])
             ranges, label = d['ranges'][pick], d['label'][pick].astype(int)
-            k = d['curvature'][pick] if curvature else None
-
-            def inputs(r, rows=slice(None)):
-                x = scan_features(r)
-                return with_curvature(x, k[rows]) if curvature else x
-            xs.append(inputs(ranges))
+            curv = d['curvature'][pick] if curvature else None
+            xs.append(_inputs(ranges, curv))
             ys.append(label)
             tr.append(is_train[pick])
             va.append(is_val[pick])
@@ -141,26 +137,37 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False)
                     copies, rows = memory_dropped(ranges[train_rows], filled[train_rows], rng,
                                                   dropout, where)
                     if len(rows):
-                        xs.append(inputs(copies, train_rows[rows]))
+                        xs.append(_inputs(copies, _rows(curv, train_rows[rows])))
                         ys.append(label[train_rows][rows])
                         tr.append(np.ones(len(rows), dtype=bool))
                         va.append(np.zeros(len(rows), dtype=bool))
                 val_rows = np.nonzero(is_val[pick])[0]
                 empty = np.array(ranges[val_rows], dtype=np.float32, copy=True)
                 empty[filled[val_rows]] = np.inf
-                vx.append(inputs(empty, val_rows))
+                vx.append(_inputs(empty, _rows(curv, val_rows)))
                 vy.append(label[val_rows])
             own = 'stats_' + source
             driving.append([float(v) for v in d[own]] if own in d.files else
-                           [float(d[k]) if k in d.files else np.nan
-                            for k in ('speed', 'turn_radius', 'full_turn_radius',
-                                      'full_turn_radius_left')])
+                           [float(d[name]) if name in d.files else np.nan
+                            for name in ('speed', 'turn_radius', 'full_turn_radius',
+                                         'full_turn_radius_left')])
             topics.add(str(d['scan_topic']) if 'scan_topic' in d.files else '/scan')
     if not xs:
         return None
     val_dropped = (np.concatenate(vx), np.concatenate(vy)) if vx else None
     return (np.concatenate(xs), np.concatenate(ys), np.concatenate(tr), np.concatenate(va),
             np.array(driving), sorted(topics), val_dropped)
+
+
+def _inputs(ranges, curv=None):
+    """Return the network inputs of scans: scan_features, then the curvature if given."""
+    x = scan_features(ranges)
+    return x if curv is None else with_curvature(x, curv)
+
+
+def _rows(values, rows):
+    """Return values[rows], or None for no values."""
+    return None if values is None else values[rows]
 
 
 def recorded(values, name):

@@ -18,7 +18,7 @@ until it has finished its first corner (corners >= 1 and back in state follow), 
 (policy.model_policy) decides every scan. The hand-over is logged in the rule's events.
 """
 from .corner import FOLLOW
-from .features import scan_features, with_curvature
+from .features import curvature_of, scan_features, with_curvature
 
 NETWORK = 'network'      # state after the hand-over (policy.CORNER_TEXT)
 
@@ -60,8 +60,7 @@ class RuleStart:
     def on_odom(self, x, y, yaw, vx=None, wz=None):
         """Pass the pose on to the rule; keep the curvature for the network."""
         self.rule.on_odom(x, y, yaw, vx, wz)
-        if vx is not None and wz is not None and abs(vx) > 0.02:
-            self.k_now = wz / vx    # stopped: the steering stays where it was
+        self.k_now = curvature_of(vx, wz, self.k_now)
 
     def planned_turn(self):
         """Return the rule's turn in progress (Driver's predicted stop), none after."""

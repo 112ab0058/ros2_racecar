@@ -23,7 +23,8 @@ States:
             did not fit (2-D field)
   settle    like follow, but corners are ignored for settle_dist m (just after a turn
             the inner side can still look open)
-  done      (stop_after_laps > 0) after 4 x stop_after_laps corners, back on the start
+  done      (stop_after_laps > 0) once the heading has turned stop_after_laps x 360 deg
+            (laps_done; 4 corners a lap until 2026-11-30), back on the start
             straight (heading within 45 deg of the start's) with the start point at most
             finish_ahead m ahead along the start heading: STOP for good (2026-11-24, Ray:
             three laps, then stop where it started). finish_ahead 0.05 m: the wheels
@@ -100,10 +101,13 @@ import math
 import numpy as np
 
 from .features import FULL_LEFT, FULL_RIGHT, LEFT, RIGHT, STRAIGHT
-from .turn_predict import FRONT, LASER_X, TurnPredictor
+from .turn_predict import (FRONT, FULL_LOCK_LEFT, FULL_LOCK_RIGHT, LASER_X, LONG_AGO,
+                           queued_of, remember, STEER_CMD, STEER_CMD_1125, STEER_CURV,
+                           STEER_CURV_1125, TurnPredictor)
 
 STOP = -1        # = policy.STOP (policy imports this module, so it cannot come from there)
 FOLLOW, DELAY, TURN, SETTLE, DONE = 'follow', 'delay', 'turn', 'settle', 'done'
+AXIS_SCANS = 10      # scans whose walls give a straight's heading (median; ~1 s, ~10 cm)
 BLOCKED = 'blocked'
 REWAIT, HOLD = 'rewait', 'hold'
 
@@ -116,36 +120,15 @@ REWAIT, HOLD = 'rewait', 'hold'
 # 17 gone (27 -> 10 blocked), every turn at the same place.
 ISLAND_ACROSS = 0.06
 
-# Curvature (1/m, + = left) the R550 really drives for each decision, with bc_node's
-# turn_radius 0.5 m and full lock (full_turn_radius) at 0.1 m/s: steady gyro z / speed
-# while the command was held >= 0.6 s, median over the 11-13 / 11-20 field bags
-# (tools/real/steer_lag.py --steering). The steering is not symmetric: the same small
-# turn drives 0.496 m to the left but 0.373 m to the right, and "straight" drifts slightly
-# left (7.5 m radius). Full lock: right 0.35 m commanded drives 0.292 m; left, since the
-# firmware of 2026-12-01 (left down to 0.315 m), 0.315 m commanded drives 0.362 m
-# (2026-12-02 floor circles, tools/real/orin_floor_turns.sh: 0.363 / 0.361 m; the old
-# 0.35 m drove 0.399 m there, 0.403 m on the field before, DRIVEN_1125).
-DRIVEN = {STRAIGHT: 0.13, LEFT: 2.02, RIGHT: -2.68, FULL_LEFT: 2.76, FULL_RIGHT: -3.43}
-DRIVEN_1125 = {**DRIVEN, FULL_LEFT: 2.48}           # left full lock 0.35 m (until 12-02)
 
-# The same measurements as (commanded curvature, driven curvature) pairs (1/m), for other
-# radii (driven_for): linear in between, as field_sim.Car drives (DRIVEN_CMD / DRIVEN_CURV).
-# The 2026-12-01 air test supports it for the small turns: the front wheels at a 1.0 m
-# left command stood at 8.4 / 10.0 deg, between straight and the 0.5 m turn's 15.4 / 16.4.
-STEER_CMD = (-1.0 / 0.35, -2.0, 0.0, 2.0, 1.0 / 0.315)
-STEER_CURV = (-3.43, -2.68, 0.13, 2.02, 2.76)
-STEER_CMD_1125 = (-1.0 / 0.35, -2.0, 0.0, 2.0, 1.0 / 0.35)
-STEER_CURV_1125 = (-3.43, -2.68, 0.13, 2.02, 2.48)
-
-
-def driven_for(turn_radius=0.5, full_right=0.35, full_left=0.315, trimmed=False,
-               table=(STEER_CMD, STEER_CURV)):
+def driven_for(turn_radius=0.5, full_right=FULL_LOCK_RIGHT, full_left=FULL_LOCK_LEFT,
+               trimmed=False, table=(STEER_CMD, STEER_CURV)):
     """
     Return the curvature (1/m) the car drives for each label at these commanded radii (m).
 
-    From the measured table (STEER_CMD / STEER_CURV), linear in between; turn_radius 0.5,
-    full_right 0.35, full_left 0.315 give DRIVEN. trimmed: straight is sent with the drift
-    trim (policy.Driver straight_trim), so it drives straight (0).
+    From the measured table (turn_predict.STEER_CMD / STEER_CURV), linear in between;
+    turn_radius 0.5 and the full locks give DRIVEN. trimmed: straight is sent with the
+    drift trim (policy.Driver straight_trim), so it drives straight (0).
     """
     cmd, curv = table
 
@@ -154,6 +137,14 @@ def driven_for(turn_radius=0.5, full_right=0.35, full_left=0.315, trimmed=False,
     return {STRAIGHT: 0.0 if trimmed else at(0.0), LEFT: at(1.0 / turn_radius),
             RIGHT: at(-1.0 / turn_radius), FULL_LEFT: at(1.0 / full_left),
             FULL_RIGHT: at(-1.0 / full_right)}
+
+
+# What the R550 drives for each decision (1/m, + = left) with bc_node's turn_radius 0.5 m
+# and the full locks: 0.496 m left / 0.373 m right turns, straight drifting left (7.5 m
+# radius), full lock 0.362 m left / 0.292 m right. DRIVEN_1125: left full lock commanded
+# 0.35 m, driven 0.403 m (until 2026-12-01).
+DRIVEN = driven_for()
+DRIVEN_1125 = driven_for(full_left=FULL_LOCK_RIGHT, table=(STEER_CMD_1125, STEER_CURV_1125))
 
 
 def straight_trim_start(table=(STEER_CMD, STEER_CURV)):
@@ -343,7 +334,7 @@ class CornerPolicy:
         self.width_window = 0.3      # m of driving whose widths make the median
         self.mark_odo = 0.0          # driven distance when the state started
         self.mark_yaw = 0.0          # heading when the turn started
-        self.axis_seen = []          # (driven distance, odom heading of this straight's walls)
+        self.axis_seen = []          # odom heading of this straight's walls, per scan
         self.turn_axis = None        # the walls' heading before this turn (odom), if seen
         self.axis_skip = 0.1         # m into settle before the new straight's walls count
         self.axis_parallel = math.radians(3.0)   # both walls this parallel, or not counted
@@ -728,7 +719,7 @@ class CornerPolicy:
         """
         p = self.steering
         ks = self.driven[STRAIGHT]
-        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent]
+        queued = self._queued()
         hold = self.decide_every * p.speed
         k_far = max(abs(self.driven[lab] - ks) for lab in self.driven)
         length = p.speed * (p.dead + self.decide_every + k_far / p.rate)
@@ -847,13 +838,8 @@ class CornerPolicy:
             self._unblock(' (no corner ahead)')
             return
         self.approach = True                      # keep the wide entry until the lock
-        ok = np.isfinite(r)
-        rr = np.where(ok, r, 0.0)
-        px = np.where(ok, rr * np.cos(angles) + LASER_X, np.nan)      # base_link frame
-        py = np.where(ok, rr * np.sin(angles), np.nan)
-        ix, iy = self.island_points()
-        px, py = np.concatenate([px, ix]), np.concatenate([py, iy])
-        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent] or None
+        px, py = self._points(r, angles)
+        queued = self._queued() or None
         lock, now, later, wait = self.predictor.ready(self.sign, px, py, self.curvature(),
                                                       self.driven[self.last_label],
                                                       queued=queued,
@@ -875,6 +861,19 @@ class CornerPolicy:
                 now, later,
                 '; island end from the beams past it' if self.island and self.island[4] else ''))
 
+    def _points(self, r, angles):
+        """Return the scan's points and the kept island's (base_link frame, nan = none)."""
+        ok = np.isfinite(r)
+        rr = np.where(ok, r, 0.0)
+        px = np.where(ok, rr * np.cos(angles) + LASER_X, np.nan)
+        py = np.where(ok, rr * np.sin(angles), np.nan)
+        ix, iy = self.island_points()
+        return np.concatenate([px, ix]), np.concatenate([py, iy])
+
+    def _queued(self):
+        """Return the decisions sent, [(m driven since, driven curvature)] oldest first."""
+        return queued_of(self.sent, self.odo, self.driven)
+
     def planned_turn(self):
         """
         Return (sign, heading still to turn, rad) while turning a corner, else None.
@@ -894,7 +893,7 @@ class CornerPolicy:
         time later, then the servo comes back at its rate: the same physics as the turn's
         prediction (TurnPredictor.drive_on), followed until the wheels are straight.
         """
-        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent]
+        queued = self._queued()
         return self._after_straight(self.curvature(), queued)
 
     def _after_straight(self, k0, queued):
@@ -924,7 +923,7 @@ class CornerPolicy:
     def _still_full(self):
         """Heading (rad) the car still turns after a straight sent at steady full lock."""
         k = self.steering.k_full[1.0 if self.sign >= 0 else -1.0]
-        return self._after_straight(k, [(1e9, k)])
+        return self._after_straight(k, [(LONG_AGO, k)])
 
     def _lock_left(self, planned=False):
         """
@@ -963,15 +962,15 @@ class CornerPolicy:
         if self.pose is None or (self.state == SETTLE
                                  and self.odo - self.mark_odo < self.axis_skip):
             return                    # the walls just after a turn can still be the corner's
-        self.axis_seen.append((self.odo, self.pose[2] - heading))
-        del self.axis_seen[:-10]
+        self.axis_seen.append(self.pose[2] - heading)
+        del self.axis_seen[:-AXIS_SCANS]
 
     def _straight_axis(self):
         """Return the walls' odom heading (rad): median of the last scans' (None: none seen)."""
         if not self.axis_seen:
             return None
-        ref = self.axis_seen[-1][1]
-        return ref + float(np.median([_wrap(a - ref) for _, a in self.axis_seen]))
+        ref = self.axis_seen[-1]
+        return ref + float(np.median([_wrap(a - ref) for a in self.axis_seen]))
 
     def turn_path(self):
         """
@@ -989,7 +988,7 @@ class CornerPolicy:
         plan = self.planned_turn()
         if plan is None or self.predictor is None:
             return None
-        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent] or None
+        queued = self._queued() or None
         return self.predictor.path(self.sign, self.curvature(), self.driven[self.last_label],
                                    0.0, queued, plan[1])
 
@@ -1006,13 +1005,8 @@ class CornerPolicy:
         end found from the beams past it; turning, the car saw the end 1-2 cm nearer,
         kept turning and the stop latched.
         """
-        ok = np.isfinite(r)
-        rr = np.where(ok, r, 0.0)
-        px = np.where(ok, rr * np.cos(angles) + LASER_X, np.nan)
-        py = np.where(ok, rr * np.sin(angles), np.nan)
-        ix, iy = self.island_points()
-        px, py = np.concatenate([px, ix]), np.concatenate([py, iy])
-        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent] or None
+        px, py = self._points(r, angles)
+        queued = self._queued() or None
         sweep = max(self._lock_left(planned=True), 0.0)
         return (px, py, self.island_mask(px, py), self.curvature(),
                 self.driven[self.last_label], queued, sweep)
@@ -1051,11 +1045,7 @@ class CornerPolicy:
         if label == STOP:                 # done: not a steering command to remember
             return label, None
         self.last_label = label
-        if not self.sent or self.sent[-1][1] != label:
-            self.sent.append((self.odo, label))
-        # keep what can still be on its way to the steering, and the one before
-        while len(self.sent) > 1 and self.odo - self.sent[1][0] > 0.1:
-            self.sent.pop(0)
+        remember(self.sent, self.odo, label)
         return label, None
 
     def laps_done(self, end=None):

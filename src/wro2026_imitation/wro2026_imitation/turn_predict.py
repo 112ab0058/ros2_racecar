@@ -48,6 +48,56 @@ import numpy as np
 # Car outline from the rear axle (base_link) (R550_HARDWARE.md); lidar 0.13 m ahead (urdf).
 FRONT, REAR, HALF_WIDTH, LASER_X = 0.24, 0.031, 0.09, 0.13
 
+# Commanded full lock (m): right = the firmware's minimum; left down to 0.315 m since the
+# firmware of 2026-12-01 (0.35 m before).
+FULL_LOCK_RIGHT, FULL_LOCK_LEFT = 0.35, 0.315
+
+# The measured steering, the one table the corner rule (driven_for), the predicted stop and
+# field_sim.Car all use (code review 2026-12-04: it was kept in three places): commanded
+# curvature (wz / vx) -> curvature the car drives (1/m, + = left), linear in between.
+# Steady gyro z / speed while a command was held >= 0.6 s at 0.1 m/s, median over the
+# 11-13 / 11-20 field bags (tools/real/steer_lag.py --steering). Not symmetric: the 0.5 m
+# turn drives 0.496 m to the left but 0.373 m to the right, and straight drifts left
+# (7.5 m radius). Full lock: right 0.35 m drives 0.292 m; left 0.315 m drives 0.362 m
+# (2026-12-02 floor circles, tools/real/orin_floor_turns.sh: 0.363 / 0.361 m). The 2026-12-01
+# air test supports the line for the small turns: the front wheels at a 1.0 m left command
+# stood at 8.4 / 10.0 deg, between straight and the 0.5 m turn's 15.4 / 16.4.
+STEER_CMD = (-1.0 / FULL_LOCK_RIGHT, -2.0, 0.0, 2.0, 1.0 / FULL_LOCK_LEFT)
+STEER_CURV = (-3.43, -2.68, 0.13, 2.02, 2.76)
+# the car until 2026-12-01: left full lock commanded 0.35 m, driven 0.403 m (0.399 m on the
+# 12-02 floor)
+STEER_CMD_1125 = (-1.0 / FULL_LOCK_RIGHT, -2.0, 0.0, 2.0, 1.0 / FULL_LOCK_RIGHT)
+STEER_CURV_1125 = (-3.43, -2.68, 0.13, 2.02, 2.48)
+
+LONG_AGO = 1e9      # m driven since a command was sent: it acts already
+MAX_PATH = 6.0      # m: a path is cut here if done never comes (a turn + unwind is < 1 m)
+SENT_KEEP = 0.1     # m: sent commands older than this act already, only the newest of them
+#                     is kept (>= dead x speed: 2.7 cm at 0.1 m/s; enough up to 0.37 m/s)
+
+
+def queued_of(sent, odo, driven, skip=()):
+    """
+    Return the commands sent as [(m driven since it was sent, driven curvature)].
+
+    sent: [(driven distance when sent, label)] oldest first (remember); odo: driven
+    distance now (m); driven: curvature per label (1/m); labels in skip are left out.
+    The queued argument of TurnPredictor.schedule.
+    """
+    return [(odo - o, driven[lab]) for o, lab in sent if lab not in skip]
+
+
+def remember(sent, odo, label):
+    """
+    Add label to sent (in place) if it is a new command; drop what acts already.
+
+    Kept: the commands still on their way to the steering (sent within SENT_KEEP m) and
+    the one before them, which the steering is still turning to.
+    """
+    if not sent or sent[-1][1] != label:
+        sent.append((odo, label))
+    while len(sent) > 1 and odo - sent[1][0] > SENT_KEEP:
+        sent.pop(0)
+
 
 class TurnPredictor:
     """Predicted full-lock turn and its clearance; see the module docstring."""
@@ -70,7 +120,7 @@ class TurnPredictor:
         k_straight: driven curvature of the straight command (1/m). Given, a turn's path
         goes on after the lock: the straight command sent when the sweep is done acts
         dead s later and the servo comes back at its rate (at 0.3 m/s another 18-24 deg
-        over 15-17 cm; 2026-12-04). None: the path ends with the lock (before 12-04).
+        over 14-16 cm; 2026-12-04). None: the path ends with the lock (before 12-04).
         sweep_from_now: a sweep counts from the heading now, not from where a later lock
         is commanded. The corner rule ends its lock at a heading (from the walls), so a
         lock after driving on for wait m turns less or more by what that drive turned;
@@ -92,7 +142,6 @@ class TurnPredictor:
         self.waits = np.arange(0.0, wait + 1e-9, wait_step)
         self.k_straight = k_straight
         self.sweep_from_now = sweep_from_now
-        self._k_last = 0.0               # curvature at the end of the last _integrate
 
     def schedule(self, k0, k_cmd=None, queued=None):
         """
@@ -107,7 +156,7 @@ class TurnPredictor:
         car keeps its curvature k0.
         """
         if queued is None:
-            queued = [(1e9, k0 if k_cmd is None else k_cmd)]
+            queued = [(LONG_AGO, k0 if k_cmd is None else k_cmd)]
         dead_m = self.dead * self.speed
         return [(dead_m - age, k) for age, k in queued]
 
@@ -134,13 +183,13 @@ class TurnPredictor:
                 yaw_lock[0] = 0.0 if self.sweep_from_now else yaw
             return yaw_lock[0] is not None and sign * (yaw - yaw_lock[0]) >= sweep
 
-        poses = self._integrate(sched, k0, done)
+        poses, k_end = self._integrate(sched, k0, done)
         if self.k_straight is None:
             return poses
         dead_m, ks = self.dead * self.speed, self.k_straight
         # the lock still acts until the straight command does (dead m later)
-        rest = self._integrate([(0.0, k_lock), (dead_m, ks)], self._k_last,
-                               lambda s, yaw, k: s >= dead_m - 1e-9 and abs(k - ks) < 1e-9)
+        rest, _ = self._integrate([(0.0, k_lock), (dead_m, ks)], k_end,
+                                  lambda s, yaw, k: s >= dead_m - 1e-9 and abs(k - ks) < 1e-9)
         x, y, yaw = poses[-1]
         c, si = math.cos(yaw), math.sin(yaw)
         rest = np.column_stack([x + c * rest[1:, 0] - si * rest[1:, 1],
@@ -160,10 +209,10 @@ class TurnPredictor:
         def done(s, yaw, k):
             return s >= length - 1e-9 and (sweep is None or sign * yaw >= sweep)
 
-        return self._integrate(sched, k0, done)
+        return self._integrate(sched, k0, done)[0]
 
     def _integrate(self, sched, k0, done):
-        """Poses (n, 3) of the path with the schedule's commands until done(s, yaw, k)."""
+        """Return the poses (n, 3) with the schedule's commands until done, and k there."""
         starts = [st for st, _ in sched]
         targets = [k0] + [k for _, k in sched]
         h = self.substep                 # the steering is integrated finely: with the 2 cm
@@ -173,7 +222,7 @@ class TurnPredictor:
         k = k0
         poses = [(0.0, 0.0, 0.0)]
         n = 0
-        while s < 6.0:
+        while s < MAX_PATH:
             if done(s, yaw, k):
                 break
             i = 0
@@ -190,9 +239,9 @@ class TurnPredictor:
             n += 1
             if n % every == 0:
                 poses.append((x, y, yaw))
-        poses.append((x, y, yaw))
-        self._k_last = k
-        return np.array(poses)
+        if n % every:                    # the end between two samples
+            poses.append((x, y, yaw))
+        return np.array(poses), k
 
     def gaps(self, px, py, poses):
         """
@@ -226,23 +275,14 @@ class TurnPredictor:
                 & (px >= p[:, 0].min() - ext) & (px <= p[:, 0].max() + ext)
                 & (py >= p[:, 1].min() - ext) & (py <= p[:, 1].max() + ext))
 
-    def clearance_curve(self, sign, px, py, k0=0.0, k_cmd=None, waits=None, queued=None):
-        """
-        Return the clearance of the turn for each wait.
-
-        Clearance (m) of the turn locked after driving on another waits[i] m (default
-        self.waits), for each i (inf: no points near the swept area). px, py: points in
-        the base_link frame (m).
-        """
-        return self._curves(sign, px, py, k0, k_cmd, waits, queued)[0]
-
     def _curves(self, sign, px, py, k0, k_cmd, waits, queued=None, island=None, sweep=None,
                 corner=None):
         """
         Return the clearance and the side of the first contact, per wait.
 
         corner (2026-11-30): the island's end (x, y, wall direction) in base_link, if the
-        corner rule knows it. A turn that ends (sweep done) before the rear axle is
+        corner rule knows it. A turn whose last pose (with k_straight: once the wheels are
+        straight again; without: when the sweep is done) leaves the rear axle less than
         HALF_WIDTH past that end along the wall has not gone round the corner: it counts as
         touching the inner side (too early) by how much it is short. In a 1.0 m WRO
         corridor nothing else stops an early lock: the clockwise turn (0.29 m) fitted in

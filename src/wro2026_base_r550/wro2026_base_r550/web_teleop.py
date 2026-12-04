@@ -58,7 +58,9 @@ AUTO = 'auto'
 NAMES = {'straight': '直走', 'left': '左轉', 'right': '右轉', 'full_left': '左滿舵',
          'full_right': '右滿舵', 'back': '後退', 'back_left': '左後退',
          'back_right': '右後退', AUTO: '自動', None: '停'}
-MIN_TURN_RADIUS = 0.35   # m, firmware MINI_AKM_MIN_TURN_RADIUS (= right full lock)
+# m, firmware MINI_AKM_MIN_TURN_RADIUS: right full lock, and so the tightest key turn
+# both ways (the keys turn left and right at one radius)
+FULL_RIGHT_RADIUS = 0.35
 # m, firmware MINI_AKM_MIN_TURN_RADIUS_LEFT (2026-12-01 build): left full lock, 0.362 m
 # driven on the floor (0.35 m drove 0.399 m there), 2026-12-02
 FULL_LEFT_RADIUS = 0.315
@@ -77,8 +79,8 @@ class WebTeleop:
         if not (0.0 < speed <= max_speed <= MAX_SPEED and 0.0 < back_speed <= MAX_SPEED):
             raise ValueError('need 0 < speed <= max_speed <= %.2f m/s, 0 < back_speed <= %.2f'
                              % (MAX_SPEED, MAX_SPEED))
-        if turn_radius < MIN_TURN_RADIUS:
-            raise ValueError('turn_radius must be >= %.2f m' % MIN_TURN_RADIUS)
+        if turn_radius < FULL_RIGHT_RADIUS:
+            raise ValueError('turn_radius must be >= %.2f m' % FULL_RIGHT_RADIUS)
         if hold_timeout <= 0.0:
             raise ValueError('hold_timeout must be > 0')
         self.speed = speed
@@ -120,7 +122,7 @@ class WebTeleop:
                 or not (math.isfinite(cmd[1]) and math.isfinite(cmd[2]))):
             return 0.0, 0.0
         vx = min(max(cmd[1], 0.0), self.max_speed)       # forward only, at most max_speed
-        return vx, max(-vx / MIN_TURN_RADIUS, min(vx / FULL_LEFT_RADIUS, cmd[2]))
+        return vx, max(-vx / FULL_RIGHT_RADIUS, min(vx / FULL_LEFT_RADIUS, cmd[2]))
 
     def change_speed(self, steps):
         """Change the forward speed by steps * SPEED_STEP, within MIN_SPEED..max_speed."""
@@ -146,7 +148,7 @@ class WebTeleop:
         direction, steer, full = ACTIONS[action]
         vx = self.speed if direction > 0 else -min(self.back_speed, self.speed)
         if full:                                         # full lock: each side's least
-            radius = FULL_LEFT_RADIUS if steer * direction > 0 else MIN_TURN_RADIUS
+            radius = FULL_LEFT_RADIUS if steer * direction > 0 else FULL_RIGHT_RADIUS
         else:
             radius = self.turn_radius
         return vx, steer * vx / radius

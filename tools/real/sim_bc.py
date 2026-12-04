@@ -1,9 +1,12 @@
 """
 Windows / WSL: can the 5-label imitation network drive the 2-D field? (no ROS, no car)
 
-Teacher = the corner rule (corner.py, timing predict) on the measured car (0.403 m left /
-0.292 m right at full lock), the measured blind spot (partial), camera max 0.5 m, scan
-memory: exactly the field setup of orin_auto.sh. While the teacher drives a straight,
+Teacher = the corner rule (corner.py, timing predict) on the measured car (0.362 m left /
+0.292 m right at full lock since the firmware of 2026-12-01; 0.403 m left before), the
+measured blind spot (partial), camera max 0.5 m, scan memory. Not quite the field setup
+of orin_auto.sh since 2026-12-04: 0.5 m small turns (field 0.75 m), straight sent as wz 0
+(field: the learnt straight trim), the outline + 2 cm stop (field: the predicted path,
+margin 0); tools/real/sim_fields.py has the field setup. While the teacher drives a straight,
 now and then a random left / right nudge of 0.3-0.6 s is executed instead and the
 teacher's answer is recorded (so the data also shows how to get back to the centre).
 Student = MLP 88-32-16-5 on scan_features of the filled scan (closest return and unseen
@@ -59,6 +62,7 @@ from wro2026_imitation.model import balanced_accuracy, confusion, MLP, train  # 
 from wro2026_imitation.policy import Driver, model_policy, STOP  # noqa: E402
 from wro2026_imitation.rule_start import RuleStart  # noqa: E402  (option D, as bc_node)
 from wro2026_imitation.train import class_weights, memory_dropped, mirrored  # noqa: E402
+from wro2026_imitation.turn_predict import FULL_LOCK_LEFT, FULL_LOCK_RIGHT  # noqa: E402
 from wro2026_lidar_n10p.scan_memory import ScanMemory  # noqa: E402
 
 INC = 2.0 * math.pi / 480
@@ -93,8 +97,8 @@ def run(direction, policy, laps, start, lat, head, seed, record=False, nudge=0.0
     """Drive; return (ok, why, laps done, min clearance, X, Y)."""
     field = Field(ISLAND + 2.0 * CORRIDOR, ISLAND)
     car = Car(*start_pose(direction, start, lat, head))
-    driver = Driver(policy, 0.1, 0.5, stop_margin=0.02, full_turn_radius=0.35,
-                    full_turn_radius_left=0.315)
+    driver = Driver(policy, 0.1, 0.5, stop_margin=0.02, full_turn_radius=FULL_LOCK_RIGHT,
+                    full_turn_radius_left=FULL_LOCK_LEFT)
     mem = ScanMemory()
     rng = np.random.default_rng(seed)
     dt, t, vx, wz, turned, last, clear = 0.02, 0.0, 0.0, 0.0, 0.0, car.yaw, 9.0

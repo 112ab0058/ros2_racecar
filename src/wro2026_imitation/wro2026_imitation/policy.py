@@ -36,9 +36,10 @@ import math
 import numpy as np
 
 from .corner import DRIVEN, FULL_LEFT, FULL_RIGHT
-from .features import (BIN_DEG, HALF_FOV_DEG, LABELS, LABELS_3, LEFT, MAX_RANGE, N_BINS,
-                       N_INPUTS, N_INPUTS_K, RIGHT, scan_features, STRAIGHT, with_curvature)
-from .turn_predict import LASER_X, TurnPredictor
+from .features import (BIN_DEG, curvature_of, HALF_FOV_DEG, LABELS, LABELS_3, LEFT, MAX_RANGE,
+                       N_BINS, N_INPUTS, N_INPUTS_K, RIGHT, scan_features, STRAIGHT,
+                       with_curvature)
+from .turn_predict import LASER_X, queued_of, remember, TurnPredictor
 
 # Car outline seen from the lidar (m). R550_HARDWARE.md: rear axle to the front 0.24 m,
 # to the back 0.031 m, width 0.18 m; urdf: lidar 0.13 m in front of the rear axle.
@@ -448,8 +449,7 @@ class Driver:
         if self.xy is not None:
             self.odo += math.hypot(x - self.xy[0], y - self.xy[1])
         self.xy = (x, y)
-        if vx is not None and wz is not None and abs(vx) > 0.02:
-            self.k_now = wz / vx    # stopped: the steering stays where it was
+        self.k_now = curvature_of(vx, wz, self.k_now)
         self._learn_trim(t, vx, wz)
         if hasattr(self.decide, 'on_odom'):
             self.decide.on_odom(x, y, yaw, vx, wz)
@@ -508,8 +508,8 @@ class Driver:
         py = np.where(ok, rr * np.sin(a), np.nan)
         if not self.sent or self.sent[-1][1] == STOP:
             return self.predictor.gaps(px, py, np.zeros((1, 3)))
-        queued = [(self.odo - o, self.driven[lab]) for o, lab in self.sent if lab != STOP]
-        plan = None if self.latched else getattr(self.decide, 'planned_turn', lambda: None)()
+        queued = queued_of(self.sent, self.odo, self.driven, skip=(STOP,))
+        plan = getattr(self.decide, 'planned_turn', lambda: None)()
         sign, sweep = plan if plan else (0.0, None)
         poses = None
         if plan:
@@ -524,10 +524,12 @@ class Driver:
 
     def _sent(self, label):
         """Remember the command for path_gap: those still on their way and the one before."""
-        if not self.sent or self.sent[-1][1] != label:
-            self.sent.append((self.odo, label))
-        while len(self.sent) > 1 and self.odo - self.sent[1][0] > 0.1:
-            self.sent.pop(0)
+        remember(self.sent, self.odo, label)
+
+    def _odom_stale(self, t):
+        """Return True if odometry is needed and none came within scan_timeout (NO_ODOM)."""
+        return self.needs_odom and (self.odom_time is None
+                                    or t - self.odom_time > self.scan_timeout)
 
     def on_scan(self, t, ranges, angle_min, angle_increment, remembered=None):
         """
@@ -553,8 +555,7 @@ class Driver:
         # memory of one (11-28: 重置 refused, "右後 車身內（記憶的點）")
         self.inside_car = self.nearest if self.nearest and self.nearest[1] < 0.0 else None
         if self.predictor is not None and not self.latched:
-            if self.needs_odom and (self.odom_time is None
-                                    or t - self.odom_time > self.scan_timeout):
+            if self._odom_stale(t):
                 self.reason = NO_ODOM
                 return
             # the policy first: its own correction (corner: rewait) is part of the path
@@ -579,8 +580,7 @@ class Driver:
         if self.predictor is not None:
             self.reason = OK            # decided above
             return
-        if self.needs_odom and (self.odom_time is None
-                                or t - self.odom_time > self.scan_timeout):
+        if self._odom_stale(t):
             self.reason = NO_ODOM
             return
         self._decide(r, angle_min, angle_increment)
@@ -629,8 +629,7 @@ class Driver:
             reason = TOO_CLOSE
         elif self.scan_time is None or t - self.scan_time > self.scan_timeout:
             reason = NO_SCAN
-        elif self.needs_odom and (self.odom_time is None
-                                  or t - self.odom_time > self.scan_timeout):
+        elif self._odom_stale(t):
             reason = NO_ODOM
         else:
             reason = self.reason

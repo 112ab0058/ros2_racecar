@@ -38,9 +38,9 @@ PARAMETERS = [
     ('keep_dist', 1.0, 'm; forget points stored more than this many metres of driving ago'),
     ('clear_margin', 0.05, 'm; a return this far behind a remembered point clears it'),
     ('camera_clear', 0.01, 'm; the camera seeing the floor this far beyond a remembered '
-     'point clears it; < 0 = off'),
+     'point clears it; < 0.0 (e.g. -1.0) = off'),
     ('camera_bearing_deg', 25.0, 'deg; camera wall points only this close to straight ahead '
-     '(the sides read 4 cm short); < 0 = all'),
+     '(the sides read 4 cm short); < 0.0 (e.g. -1.0) = all'),
 ]
 
 

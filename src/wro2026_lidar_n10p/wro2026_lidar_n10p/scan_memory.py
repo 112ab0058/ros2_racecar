@@ -22,7 +22,8 @@ points like lidar returns, placed with the pose of the car when the frame was ta
 (PoseHistory); after on_scan, filled_by_camera tells which filled beams came from them.
 Since 2026-12-04 the camera also clears, and only its middle counts:
   camera clear  a remembered point the camera sees the floor beyond (its wall bottom
-            camera_clear or more behind the point, same beam) is dropped. The lidar
+            more than camera_clear behind the point, in the point's beam and both its
+            neighbours) is dropped. The lidar
             cannot clear there (no returns from the black walls up close) and its 5 cm
             clear_margin is wider than the 1-3 cm the wrong points sit inside the wall.
   camera view  only wall points within camera_bearing_deg of straight ahead are used:
@@ -105,9 +106,7 @@ class ScanMemory:
         valid = np.isfinite(r) & (r > 0)
         self._forget(t)
         # where the remembered points are, seen from the lidar now
-        dx, dy = self.pts[:, 0] - lx, self.pts[:, 1] - ly
-        dist = np.hypot(dx, dy)
-        frac = ((np.arctan2(dy, dx) - yaw - angle_min) / angle_increment) % n
+        dist, frac = self._seen_from(lx, ly, yaw, angle_min, angle_increment, n)
         beam = np.round(frac).astype(int) % n
         # clear: a new return clearly behind a remembered point means the point is gone
         seen_behind = valid[beam] & (r[beam] >= dist + self.clear_margin)
@@ -146,9 +145,7 @@ class ScanMemory:
         # remember the new near returns
         new = valid & (r < self.remember_range)
         if new.any():
-            a = angle_min + angle_increment * np.nonzero(new)[0] + yaw
-            p = np.stack([lx + r[new] * np.cos(a), ly + r[new] * np.sin(a)], axis=1)
-            self._add(p, t, LIDAR)
+            self._add(_to_odom(r, new, lx, ly, yaw, angle_min, angle_increment), t, LIDAR)
         return out, mask
 
     def add_camera(self, t, ranges, angle_min, angle_increment, pose=None):
@@ -158,34 +155,45 @@ class ScanMemory:
         First the frame clears the remembered points it sees the floor beyond (camera
         clear); only beams within camera_bearing_deg of straight ahead are used.
         pose: (x, y, yaw) of base_link in odom when the frame was taken; None = the newest
-        pose. Returns how many points were stored (0 before the first pose).
+        pose. Returns how many of the frame's beams were used (0 before the first pose);
+        the memory keeps one point per cell, so it may store fewer.
         """
         pose = pose or self.pose
         r = np.asarray(ranges, dtype=float)
         n = len(r)
         ok = np.isfinite(r) & (r > 0)
         if self.camera_bearing is not None:
-            bearing = (angle_min + angle_increment * np.arange(n) + math.pi) % (2 * math.pi)
-            ok &= np.abs(bearing - math.pi) <= self.camera_bearing
+            bearing = _wrap(angle_min + angle_increment * np.arange(n))   # 0 = straight ahead
+            ok &= np.abs(bearing) <= self.camera_bearing
         if pose is None or not ok.any():
             return 0
         lx, ly, yaw = self._laser_pose(pose)
         if self.camera_clear is not None and len(self.pts):
-            dx, dy = self.pts[:, 0] - lx, self.pts[:, 1] - ly
-            beam = np.round(((np.arctan2(dy, dx) - yaw - angle_min) / angle_increment) % n
-                            ).astype(int) % n
+            dist, frac = self._seen_from(lx, ly, yaw, angle_min, angle_increment, n)
+            beam = np.round(frac).astype(int) % n
             # the nearest wall of the point's beam and its two neighbours: a wall seen at a
             # grazing angle changes its range by 1-4 cm across one 0.75 deg beam, and the
             # beam's own range alone cleared correct points there (code review 2026-12-04)
             wall = np.where(ok, r, np.inf)
             near = np.minimum(np.minimum(wall[(beam - 1) % n], wall[beam]), wall[(beam + 1) % n])
-            seen = ok[beam] & (np.hypot(dx, dy) < near - self.camera_clear)
+            seen = ok[beam] & (dist < near - self.camera_clear)
             if seen.any():
                 self.camera_cleared += int(seen.sum())
                 self._keep(~seen)
-        a = angle_min + angle_increment * np.nonzero(ok)[0] + yaw
-        self._add(np.stack([lx + r[ok] * np.cos(a), ly + r[ok] * np.sin(a)], axis=1), t, CAMERA)
+        self._add(_to_odom(r, ok, lx, ly, yaw, angle_min, angle_increment), t, CAMERA)
         return int(ok.sum())
+
+    def _seen_from(self, lx, ly, yaw, angle_min, angle_increment, n):
+        """
+        Return each remembered point's distance and fractional beam from the lidar there.
+
+        The lidar at (lx, ly) facing yaw (odom); beams angle_min + k * angle_increment, n
+        of them covering the full turn (n * angle_increment = 2 pi, as scan_node and
+        wall_node publish). The beam is in [0, n); round it for the nearest beam.
+        """
+        dx, dy = self.pts[:, 0] - lx, self.pts[:, 1] - ly
+        frac = ((np.arctan2(dy, dx) - yaw - angle_min) / angle_increment) % n
+        return np.hypot(dx, dy), frac
 
     def _forget(self, t):
         self._keep((t - self.born <= self.keep_time)
@@ -202,6 +210,17 @@ class ScanMemory:
         _, idx = np.unique(key[::-1], axis=0, return_index=True)
         idx = np.sort(len(pts) - 1 - idx)[-self.max_points:]
         self.pts, self.born, self.born_odo, self.src = pts[idx], born[idx], odo[idx], src[idx]
+
+
+def _wrap(a):
+    """Return the angle(s) a (rad) within [-pi, pi)."""
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _to_odom(r, use, lx, ly, yaw, angle_min, angle_increment):
+    """Return the odom points (m, 2 columns) of the beams use of ranges r from the lidar."""
+    a = angle_min + angle_increment * np.nonzero(use)[0] + yaw
+    return np.stack([lx + r[use] * np.cos(a), ly + r[use] * np.sin(a)], axis=1)
 
 
 class PoseHistory:

@@ -15,7 +15,9 @@ lidar 0.13 m ahead. Turning (2026-11-23, measured on the field bags): full lock
 turn 0.496 / 0.373 m, straight drifts left; the servo moves at a limited rate after a
 dead time (Car). Until 2026-11-23 this file had 0.40 m both ways and a first-order lag.
 Since the firmware of 2026-12-01 left full lock is commanded 0.315 m and drives 0.362 m
-(2026-12-02 floor circles); DRIVEN_CMD_1125 / DRIVEN_CURV_1125 keep the car before it.
+(2026-12-02 floor circles); turn_predict.STEER_CMD_1125 / STEER_CURV_1125 keep the car
+before it. The car's measured outline and steering table are turn_predict's, the same ones
+the corner rule and the stop know (code review 2026-12-04: they were kept twice).
 Lidar: 480 beams, 10 Hz, black foam returns
 nothing closer than blind_range (0.4 m measured), small range noise. With `partial` the
 blind spot is as measured on 2026-11-13 instead: nothing below 0.29 m, then a return
@@ -26,9 +28,7 @@ import math
 
 import numpy as np
 
-FRONT, REAR, HALF_WIDTH, LASER_X = 0.24, 0.031, 0.09, 0.13
-FULL_LOCK_CMD = 0.35       # commanded radius of right full lock (firmware minimum)
-FULL_LOCK_CMD_LEFT = 0.315  # left full lock, firmware of 2026-12-01 (was 0.35)
+from .turn_predict import FRONT, HALF_WIDTH, LASER_X, REAR, STEER_CMD, STEER_CURV
 PARTIAL = (0.29, 0.47)     # m: black walls give no return below, always a return above
 CAMERA_X = 0.20            # lens in front of base_link (c70_extrinsics.yaml)
 CAMERA_HALF_VIEW = math.radians(45.0)   # floor seen within +-45 deg of the lens and
@@ -170,28 +170,18 @@ def _seg_dist(a, b, p, q):
     return min(_pt_seg(a, p, q), _pt_seg(b, p, q), _pt_seg(p, a, b), _pt_seg(q, a, b))
 
 
-# Driven curvature (1/m, + = left) for a commanded curvature wz / vx, as measured on the
-# field (2026-11-23, steer_lag.py --steering, 11-13 / 11-20 bags): straight drifts left,
-# the right side steers ~1.3x harder; full lock is commanded 0.35 m (2.857 1/m) to the
-# right and, since 2026-12-01, 0.315 m (3.17 1/m) to the left: 0.362 m driven (12-02).
-DRIVEN_CMD = (-1.0 / FULL_LOCK_CMD, -2.0, 0.0, 2.0, 1.0 / FULL_LOCK_CMD_LEFT)
-DRIVEN_CURV = (-3.43, -2.68, 0.13, 2.02, 2.76)
-DRIVEN_CMD_1125 = (-1.0 / FULL_LOCK_CMD, -2.0, 0.0, 2.0, 1.0 / FULL_LOCK_CMD)
-DRIVEN_CURV_1125 = (-3.43, -2.68, 0.13, 2.02, 2.48)
-
-
 class Car:
     """Rear-axle pose; commands (vx, wz) as base_node gets them; steering lag."""
 
-    def __init__(self, x, y, yaw, steer_dead=0.27, steer_rate=13.0, driven=DRIVEN_CURV,
-                 driven_cmd=DRIVEN_CMD):
+    def __init__(self, x, y, yaw, steer_dead=0.27, steer_rate=13.0, driven=STEER_CURV,
+                 driven_cmd=STEER_CMD):
         """
         Place the car and set its steering.
 
         Start pose (rear axle, m / rad). The steering, as measured (2026-11-23): the
         curvature a command drives is driven (at the commands driven_cmd, linear in
-        between; full lock 0.362 m left / 0.292 m right, DRIVEN_CURV_1125 with
-        DRIVEN_CMD_1125: 0.403 m left before 2026-12-01); a rate-limited servo moves the
+        between; turn_predict.STEER_*: full lock 0.362 m left / 0.292 m right, STEER_*_1125
+        0.403 m left before 2026-12-01); a rate-limited servo moves the
         curvature towards it at steer_rate (1/m)/s, steer_dead s after the command.
         steer_dead 0.27 = base_node to steering 0.18 s plus the 0.09 s from the lidar
         measuring to bc_node's command, which this simulation does not have (its scans

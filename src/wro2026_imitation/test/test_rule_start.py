@@ -27,6 +27,9 @@ class ScriptedRule:
     def planned_turn(self):
         return 'the rule plan'
 
+    def turn_path(self):
+        return 'the rule path'
+
     def reset(self):
         self.resets += 1
 
@@ -73,14 +76,14 @@ def test_a_curvature_network_gets_the_cars_curvature_after_the_hand_over():
     assert seen[-1][0, -1] == pytest.approx(-3.43 / K_SCALE)
 
 
-def test_reset_and_planned_turn_belong_to_the_rule_until_the_hand_over():
+def test_reset_planned_turn_and_turn_path_belong_to_the_rule_until_the_hand_over():
     rule = ScriptedRule()
     d = RuleStart(rule, net_left)
-    assert d.planned_turn() == 'the rule plan'
+    assert d.planned_turn() == 'the rule plan' and d.turn_path() == 'the rule path'
     d.reset()
     assert rule.resets == 1
     d.handed = True
-    assert d.planned_turn() is None
+    assert d.planned_turn() is None and d.turn_path() is None
     d.reset()
     assert rule.resets == 1                   # the network keeps driving after a 重置
 

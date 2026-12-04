@@ -7,15 +7,16 @@ from wro2026_imitation.corner import (BLOCKED, CornerPolicy, DONE, DRIVEN, DRIVE
                                       driven_for, FOLLOW, FULL_LEFT, FULL_RIGHT, HOLD, REWAIT,
                                       SETTLE, STOP as CORNER_STOP, straight_trim_start, TURN)
 from wro2026_imitation.features import LEFT, RIGHT, STRAIGHT
-from wro2026_imitation.field_sim import (camera as camera_view, Car, DRIVEN_CMD_1125,
-                                         DRIVEN_CURV_1125, Field, lidar, rect_field, wro_field)
+from wro2026_imitation.field_sim import (camera as camera_view, Car, Field, lidar, rect_field,
+                                         wro_field)
 from wro2026_imitation.policy import Driver, NO_ODOM, OK, STOP
+from wro2026_imitation.turn_predict import STEER_CMD_1125, STEER_CURV_1125
 from wro2026_lidar_n10p.scan_memory import ScanMemory
 
 INC = 2.0 * math.pi / 480
 # the car before the firmware of 2026-12-01 (left full lock 0.35 m commanded, 0.403 m
 # driven) and its rule table: the demonstrations of its limits keep it
-OLD_CAR = {'car': {'driven': DRIVEN_CURV_1125, 'driven_cmd': DRIVEN_CMD_1125},
+OLD_CAR = {'car': {'driven': STEER_CURV_1125, 'driven_cmd': STEER_CMD_1125},
            'driven': DRIVEN_1125}
 
 
@@ -39,7 +40,7 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
     Drive the corner policy around the field; return (ok, why, laps, min clearance, policy).
 
     car: Car keyword arguments (default: the measured car, 0.362 m left / 0.292 m right
-    since the firmware of 2026-12-01; DRIVEN_CURV_1125 / DRIVEN_CMD_1125 the 0.403 m one);
+    since the firmware of 2026-12-01; STEER_CURV_1125 / STEER_CMD_1125 the 0.403 m one);
     start, lat, head: start pose (start_pose); cam_max: the camera's max_range (m);
     policy_kw: CornerPolicy keyword arguments. predict: orin_auto.sh since 2026-11-26
     (stop when the path ahead touches, margins 0); else the outline + 2 cm rule.
@@ -212,7 +213,7 @@ def locked_right(speed=0.1, axis_deg=None):
     policy = CornerPolicy('cw', speed=speed, timing='ahead')     # no corner search: no scan
     policy.on_odom(0.0, 0.0, 0.0)
     if axis_deg is not None:
-        policy.axis_seen = [(0.0, math.radians(axis_deg))]
+        policy.axis_seen = [math.radians(axis_deg)]
     policy._enter(TURN)
     policy.last_label = FULL_RIGHT
     policy.sent = [(-1.0, FULL_RIGHT)]
@@ -669,10 +670,15 @@ def test_turn_path_is_the_rules_own_prediction_while_turning():
     following = CornerPolicy('cw')
     following.on_odom(0.0, 0.0, 0.0)
     assert following.turn_path() is None                 # not turning a corner
-    p = turning_cw().turn_path()
+    policy = turning_cw()
+    p = policy.turn_path()
     assert p[0].tolist() == [0.0, 0.0, 0.0]
     assert -math.radians(95.0) < p[-1][2] < -math.radians(85.0)    # right, to turn_deg
     assert p[-1][1] < -0.2                                         # well round to the right
+    # the very path the turn checks (_too_early, _rewait: the rest of the turn, wait 0)
+    angles = (np.arange(480) * INC + math.pi) % (2.0 * math.pi) - math.pi
+    _, _, _, k0, k_cmd, queued, sweep = policy._turn_inputs(np.full(480, np.inf), angles)
+    assert np.array_equal(p, policy.predictor.path(policy.sign, k0, k_cmd, 0.0, queued, sweep))
 
 
 @pytest.mark.parametrize('end, state', [(0.30, REWAIT), (0.25, REWAIT), (0.20, TURN),

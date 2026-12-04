@@ -16,7 +16,10 @@ still apply. policy.Driver's rules come first (too close -> latched stop, no or
 bad scan -> stop). Ctrl+C, kill -INT and kill -TERM publish a few zeros, then exit.
 
 Speed and turn radius default to the ones of the recordings (stored in the model
-by bc_train), so left / right drive the same curve the network learned from.
+by bc_train), so left / right drive the curves the network learned from. Not quite
+for every model: straight_trim (on by default since 2026-12-04) sends straight as a
+small right curvature, which models recorded before (wz 0) never saw, and models
+without a left full lock radius get 0.315 m, though they were recorded at 0.35 m.
 
 policy corner (corner.py, Ray's corner technique) also uses full lock
 (full_turn_radius) and odometry (odom_topic, the EKF); without fresh odometry
@@ -66,6 +69,7 @@ from .model import MLP
 from .policy import (BodyCheck, center_policy, check_model, Driver, model_policy, OK,
                      state_text, STOP, stop_kind)
 from .rule_start import RuleStart
+from .turn_predict import FULL_LOCK_LEFT, FULL_LOCK_RIGHT
 
 # name, default, description
 PARAMETERS = [
@@ -76,18 +80,19 @@ PARAMETERS = [
                          'the first corner, then the network (rule_start.py, 2026-11-30); '
                          'needs odometry and the filled scan'),
     ('publish_cmd', False, 'false = only bc/decision, no /cmd_vel; true = drive'),
-    ('speed', 0.0, 'm/s; 0 = speed of the recordings (model) or 0.1 (center)'),
-    ('turn_radius', 0.0, 'm; small turns. 0 = radius of the recordings (model), 0.75 '
+    ('speed', 0.0, 'm/s; 0.0 = speed of the recordings (model) or 0.1 (center)'),
+    ('turn_radius', 0.0, 'm; small turns. 0.0 = radius of the recordings (model), 0.75 '
                          '(corner, 2026-12-04: smoother straights than 0.5) or 0.5 (center)'),
     ('straight_trim', True, 'straight drives straight: sent as a small right curvature that '
                             'learns the left drift on the way (Driver straight_trim, '
                             '2026-12-04); false = wz 0 (drifts ~1 deg left)'),
     ('max_speed', 0.15, 'refuse to start above this speed (m/s)'),
-    ('min_turn_radius', 0.315, 'refuse to start below this commanded radius (m); the '
-                               'firmware of 2026-12-01: left full lock 0.315 m (0.362 m driven), '
-                               'right 0.35 m (0.292 m driven)'),
-    ('min_turn_radius_right', 0.35, 'refuse to start with a right full lock below this (m): '
-                                    'the firmware rejects right turns under 0.35 m'),
+    ('min_turn_radius', FULL_LOCK_LEFT, 'refuse to start below this commanded radius (m); the '
+                                        'firmware of 2026-12-01: left full lock 0.315 m '
+                                        '(0.362 m driven), right 0.35 m (0.292 m driven)'),
+    ('min_turn_radius_right', FULL_LOCK_RIGHT, 'refuse to start with a right full lock below '
+                                               'this (m): the firmware rejects right turns '
+                                               'under 0.35 m'),
     ('executed_topic', '/cmd_vel_out', 'what base_node executed: the straight trim learns '
                                        'only while that is the straight of this node; empty = '
                                        'always (dry runs and key driving then teach it too)'),
@@ -96,7 +101,7 @@ PARAMETERS = [
     ('memory_marks', False, 'true = the scan is scan_memory_node output: intensity 1 or 2 marks '
                             'remembered points, which use memory_margin instead'),
     ('memory_margin', 0.0, 'stop margin for remembered points (m); they are up to ~1.7 cm '
-                           'off, 0 = only inside the car outline itself'),
+                           'off, 0.0 = only inside the car outline itself'),
     ('predict_stop', False, 'true = the margins apply along the path ahead (the rest of a '
                             'corner turn, else predict_horizon m), not where the car is now: '
                             'stop only when the car will touch (Driver, 2026-11-26)'),
@@ -112,15 +117,16 @@ PARAMETERS = [
                           'corner_ahead (the field runs until 2026-11-20; replays only)'),
     ('corner_ahead', 0.11, "corner, timing 'ahead': full lock when the inner wall ends this "
                            'far ahead (m)'),
-    ('laps', 0, 'corner: after this many laps (4 corners each) stop at the start for good; '
-                '0 = never'),
+    ('laps', 0, 'corner: after this many laps (360 deg of heading each) stop at the start '
+                'for good; 0 = never'),
     ('entry_offset', 0.05, 'corner: before a corner aim this far towards the outer wall (m)'),
     ('turn_deg', 90.0, 'corner: heading a turn ends with, from the walls before it (deg)'),
-    ('full_turn_radius', 0.35, 'radius of right full lock (m), >= min_turn_radius; policy '
-                               'model uses the radius of the recordings when the model has it'),
-    ('full_turn_radius_left', 0.315, 'radius of left full lock (m), >= min_turn_radius; 0 = '
-                                     'full_turn_radius. 2026-12-02 floor: 0.315 m commanded '
-                                     'drives 0.362 m (0.35 m drove 0.399 m)'),
+    ('full_turn_radius', FULL_LOCK_RIGHT, 'radius of right full lock (m), >= '
+                                          'min_turn_radius_right; policy model uses the radius '
+                                          'of the recordings when the model has it'),
+    ('full_turn_radius_left', FULL_LOCK_LEFT, 'radius of left full lock (m), >= min_turn_radius; '
+                                              '0.0 = full_turn_radius. 2026-12-02 floor: 0.315 m '
+                                              'commanded drives 0.362 m (0.35 m drove 0.399 m)'),
     ('odom_topic', '/odometry/filtered', 'corner: odometry (EKF, gyro heading)'),
     ('cmd_topic', 'cmd_vel', "where publish_cmd goes; 'bc/cmd_vel' = only via the phone"),
 ]
@@ -238,7 +244,7 @@ class BcNode(Node):
                                '%.3f m left / %.2f m right; too_close %s, margins %.3f m '
                                'measured / %.3f m remembered; %s' % (
                                    mode, policy, speed, radius,
-                                   self.driver.speed / self.driver.full_wz_left, full_radius,
+                                   full_left, full_radius,
                                    stop, p['stop_margin'], p['memory_margin'],
                                    'straight trim from %+.3f 1/m' % self.driver.trim
                                    if self.driver.trim is not None else 'no straight trim'))

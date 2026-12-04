@@ -291,6 +291,21 @@ def test_the_trim_learns_only_from_its_own_straight():
     assert d.trim < -0.09
 
 
+@pytest.mark.parametrize('case', ['latched', 'left', 'reversing'])
+def test_the_trim_does_not_learn_while_stopped_turning_or_reversing(case):
+    """Latched, another label held, driving backwards: the drive that moves it does not."""
+    d = trimmed()
+    if case == 'latched':
+        d.latched = True
+    elif case == 'left':
+        d.label = LEFT
+    drive_straight(d, 0.0, 0.0, 60, 1.0 / 30, 0.05, speed=-0.1 if case == 'reversing' else 0.1)
+    assert d.trim == -0.09
+    control = trimmed()
+    drive_straight(control, 0.0, 0.0, 60, 1.0 / 30, 0.05)
+    assert control.trim < -0.09
+
+
 def test_odometry_that_is_not_finite_is_ignored():
     """A NaN yaw rate made the trim NaN (sent as full left lock) and hid every wall."""
     d = trimmed()
@@ -479,20 +494,22 @@ def test_predicted_stop_looks_5_cm_ahead(front, latched):
         assert text.startswith('照現在的轉法開下去會碰到，鎖住停車：')
 
 
-@pytest.mark.parametrize('front, latched', [(0.37, True), (0.47, False)])
+@pytest.mark.parametrize('front, latched', [(0.34, True), (0.43, False)])
 def test_predicted_stop_follows_the_rest_of_the_turn(front, latched):
     """
-    Full left lock, 80 deg still to turn: the outer front corner swings 0.548 m ahead.
+    Full left lock (2.76 1/m), 80 deg still to turn: the outer front corner swings 0.511 m ahead.
 
-    A wall 0.50 m ahead of the rear axle (0.26 m from the bumper) stops the car now; 0.60
-    m does not. The outline rule saw neither.
+    A wall 0.47 m ahead of the rear axle (0.23 m from the bumper) stops the car now; 0.56
+    m does not. The outline rule saw neither. (Until 2026-12-05 this test drove the old
+    left lock, 2.48 1/m, while the stop used 2.76: walls 0.50 / 0.60 m, 1.1 cm to spare.)
     """
     r = corridor(np.inf, np.inf, front)
     d = Driver(Turning(FULL_LEFT, (1.0, math.radians(80.0))), 0.1, 0.5, stop_margin=0.0,
                predict=True)
-    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.1 * 2.48)  # at full lock already (2.48 1/m)
+    k = d.driven[FULL_LEFT]                         # at full lock already
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.1 * k)
     d.on_scan(0.0, r, 0.0, INC)
-    d.on_odom(0.1, 0.0, 0.0, 0.0, 0.1, 0.1 * 2.48)
+    d.on_odom(0.1, 0.0, 0.0, 0.0, 0.1, 0.1 * k)
     d.on_scan(0.1, r, 0.0, INC)
     assert (d.command(0.15)[3] == TOO_CLOSE) == latched
     assert d.nearest[1] > 0.2

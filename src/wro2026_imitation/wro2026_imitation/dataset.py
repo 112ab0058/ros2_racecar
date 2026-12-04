@@ -1,7 +1,7 @@
 """Turn recorded scans and commands into labelled samples. Pure numpy, no ROS."""
 import numpy as np
 
-from .features import FULL_LEFT, FULL_RIGHT, LEFT, RIGHT, STRAIGHT
+from .features import curvature_of, FULL_LEFT, FULL_RIGHT, LEFT, RIGHT, STRAIGHT
 
 MIN_FORWARD = 0.05      # m/s; slower frames (stopped, ramping, reverse) are not used
 # 1/m; a command curving less counts as straight. Curvature, not yaw rate: since
@@ -18,7 +18,6 @@ FULL_SPLIT = 0.42
 # scan (0.1 s later): the last bc/decision up to this long after a scan is the scan's own
 DECISION_DELAY = 0.08
 NO_LABEL = -1
-MIN_SPEED_K = 0.02      # m/s; slower, the curvature stays at its last value (Driver.on_odom)
 
 
 def label_of(vx, wz):
@@ -82,18 +81,17 @@ def _turns(cmd_vx, cmd_wz):
     return vx, wz, forward, turning, radius, turning & (radius < FULL_SPLIT)
 
 
-def curvature_at(scan_t, odom_t, odom_vx, odom_wz, min_speed=MIN_SPEED_K):
+def curvature_at(scan_t, odom_t, odom_vx, odom_wz):
     """
     Return the car's curvature (1/m, + = left) at each scan, as the Driver had it then.
 
-    Yaw rate / speed of the last odometry at or before the scan (features.with_curvature);
-    while slower than min_speed the last value stays (Driver.on_odom: stopped, the
-    steering stays where it was); 0 before the first one.
+    Yaw rate / speed of the last odometry at or before the scan (features.curvature_of,
+    as the Driver counts it: slower than MIN_SPEED_K the last value stays); 0 before the
+    first one.
     """
     k, ks = 0.0, np.zeros(len(odom_t))
     for i, (v, w) in enumerate(zip(odom_vx, odom_wz)):
-        if abs(v) > min_speed:
-            k = w / v
+        k = curvature_of(v, w, k)
         ks[i] = k
     last = np.searchsorted(np.asarray(odom_t), np.asarray(scan_t), side='right') - 1
     return np.where(last >= 0, ks[np.maximum(last, 0)] if len(ks) else 0.0, 0.0)

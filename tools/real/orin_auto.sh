@@ -51,8 +51,9 @@
 # straight, rear axle 0.03-0.56 m past the island's corner (0.56 = bumper at the
 # straight's end): 160/160 laps; with +-6 cm across and +-10 deg: cw 144/144, ccw
 # 118/144. The ccw misses are all poses where even the best forward-only path keeps
-# < 3 cm (the car turns 0.403 m left at full lock in a 0.40 m corridor): in the second
-# half of a straight do not put it against the island, nor pointing at the outer wall.
+# < 3 cm (the car turned 0.403 m left at full lock then, 0.362 m since 2026-12-02, in a
+# 0.40 m corridor): in the second half of a straight do not put it against the island,
+# nor pointing at the outer wall.
 # Until 11-24 only the first ~0.3 m worked.
 # Limits: speed <= 0.12 m/s, 10-600 s, cmd_timeout 0.3 s, firmware timeout ~1.3 s;
 #         bc_node stops (latched) when the car WILL touch something: the outline moved

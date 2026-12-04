@@ -176,7 +176,7 @@ def test_a_lidar_return_behind_a_camera_point_clears_it():
 
 def test_the_camera_clears_a_point_it_sees_the_floor_beyond():
     """
-    A remembered point 1 cm or more in front of the camera's wall bottom is gone.
+    A remembered point more than 1 cm in front of the camera's wall bottom is gone.
 
     The lidar cannot clear it there (no returns from the black walls up close); 11-28 /
     12-02 field replays: 137 -> 108 stops with this, 97 with the camera's middle only.
@@ -211,6 +211,39 @@ def test_a_wall_seen_at_a_grazing_angle_is_not_cleared():
     cam[beam(9)], cam[beam(10)], cam[beam(11)] = 0.295, 0.32, 0.345     # the same wall
     mem.add_camera(0.1, cam, 0.0, INC)
     assert mem.camera_cleared == 0
+
+
+@pytest.mark.parametrize('deg, kw, cleared', [
+    (10, {}, 1), (35, {}, 0), (10, {'camera_clear': None}, 0)])
+def test_the_camera_clears_only_with_its_middle_and_when_set(deg, kw, cleared):
+    """Beyond camera_bearing_deg (25) the camera does not clear; camera_clear None: never."""
+    mem = ScanMemory(laser_x=0.0, **kw)
+    mem.on_odom(0.0, 0.0, 0.0)
+    r = np.full(N, np.inf)
+    r[beam(deg)] = 0.3
+    mem.on_scan(0.0, r, 0.0, INC)
+    cam = np.full(N, np.inf)
+    cam[beam(deg)] = 0.36
+    mem.add_camera(0.1, cam, 0.0, INC)
+    assert mem.camera_cleared == cleared
+
+
+def test_the_camera_clears_from_where_the_frame_was_taken():
+    """
+    add_camera(pose=...): the frame's own pose (PoseHistory), not the newest one.
+
+    The frame was taken at the start and sees the wall 0.5 cm behind the point there
+    (kept); placed at the newest pose, 10 cm on, it would see 10 cm of floor beyond it.
+    """
+    for pose, cleared in (((0.0, 0.0, 0.0), 0), (None, 1)):
+        mem = ScanMemory(laser_x=0.0)
+        mem.on_odom(0.0, 0.0, 0.0)
+        r = np.full(N, np.inf)
+        r[beam(10)] = 0.3
+        mem.on_scan(0.0, r, 0.0, INC)
+        mem.on_odom(0.1, 0.0, 0.0)                               # driven on since
+        mem.add_camera(0.1, np.full(N, 0.305), 0.0, INC, pose=pose)
+        assert mem.camera_cleared == cleared
 
 
 def test_only_the_middle_of_the_camera_image_counts():

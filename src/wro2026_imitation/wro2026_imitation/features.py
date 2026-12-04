@@ -34,6 +34,7 @@ N_BINS = int(round(2 * HALF_FOV_DEG / BIN_DEG))
 N_INPUTS = 2 * N_BINS   # closest return per bin + share of beams without a return
 MAX_RANGE = 3.0     # m; farther returns and beams without a return count as this
 K_SCALE = 4.0       # 1/m; the curvature input is curvature / K_SCALE, kept within +-1
+MIN_SPEED_K = 0.02  # m/s; slower, the curvature stays at its last value (curvature_of)
 N_INPUTS_K = N_INPUTS + 1   # with the curvature input (with_curvature)
 
 LEFT, STRAIGHT, RIGHT = 0, 1, 2
@@ -89,6 +90,19 @@ def scan_features(ranges, unseen=True):
         return x
     u = np.stack([1.0 - seen[:, list(beams)].mean(axis=1) for beams in bins], axis=1)
     return np.concatenate([x, u.astype(x.dtype)], axis=1)
+
+
+def curvature_of(vx, wz, k_last):
+    """
+    Return the curvature (1/m, + = left) an odometry twist drives (vx m/s, wz rad/s).
+
+    Slower than MIN_SPEED_K (or no twist) k_last stays: stopped, the steering stays where
+    it was. The Driver, RuleStart and the training data (dataset.curvature_at) all count
+    the car's curvature this way.
+    """
+    if vx is None or wz is None or abs(vx) <= MIN_SPEED_K:
+        return k_last
+    return wz / vx
 
 
 def with_curvature(x, k):
