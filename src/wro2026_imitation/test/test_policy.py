@@ -5,8 +5,8 @@ import re
 
 import numpy as np
 import pytest
-from wro2026_imitation.features import (FULL_LEFT, LEFT, mirror, N_BINS, N_INPUTS, RIGHT,
-                                        scan_features, STRAIGHT)
+from wro2026_imitation.features import (FULL_LEFT, K_SCALE, LABELS, LEFT, mirror, N_BINS,
+                                        N_INPUTS, N_INPUTS_K, RIGHT, scan_features, STRAIGHT)
 from wro2026_imitation.model import MLP
 from wro2026_imitation.policy import (BAD_SCAN, BodyCheck, center_rule, check_model, Driver,
                                       inside_outline, model_policy, NO_ODOM, NO_SCAN, OK,
@@ -203,6 +203,26 @@ def test_old_networks_get_the_old_inputs():
         d = Driver(decide, 0.1, 0.5)
         d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
         assert d.command(0.05)[3] == OK          # no shape error either way
+
+
+def test_a_curvature_network_gets_the_cars_curvature():
+    """Networks with the curvature input (2026-12-04): the Driver appends Driver.k_now."""
+    seen = []
+
+    def decide(x):
+        seen.append(np.array(x))
+        return 1, None
+    decide.unseen, decide.curvature = True, True
+    d = Driver(decide, 0.1, 0.5)
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.1, 0.276)
+    d.on_scan(0.0, corridor(0.3, 0.3), 0.0, INC)
+    assert seen[-1].shape == (1, N_INPUTS_K)
+    assert seen[-1][0, -1] == pytest.approx(2.76 / K_SCALE)
+    m = model_policy(MLP(N_INPUTS_K, n_out=5, seed=1))
+    assert m.curvature and m.unseen
+    assert not model_policy(MLP(N_INPUTS, n_out=5, seed=1)).curvature
+    meta = {'half_fov_deg': 110.0, 'bin_deg': 5.0, 'max_range': 3.0, 'labels': list(LABELS)}
+    check_model(MLP(N_INPUTS_K, n_out=5), meta)
 
 
 def test_check_model_takes_full_lock_models_and_old_ones():

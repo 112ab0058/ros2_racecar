@@ -21,6 +21,11 @@ full lock before moving. Together with the unseen inputs (features.py) it learns
 not seeing a wall is not the same as open space. Default 0 since 2026-11-30: the 2-D
 sim (tools/real/sim_bc.py) drove worse with it (first ccw corner ~8 cm late), so the
 start is left to the rule instead (bc_node rule_start, option D).
+
+Curvature (--curvature, 2026-12-04): the car's curvature at each scan (dataset
+'curvature', bc_extract) as one more input (features.with_curvature); 'auto' (default)
+uses it when every dataset has it. Without it the 2-D sim network could not follow the
+corner rule of 2026-12-04 clockwise (0 of 24) and left full locks mid-turn (features.py).
 """
 import argparse
 import os
@@ -31,8 +36,8 @@ import numpy as np
 
 from .dataset import block_split
 from .extract import HAND, RULE
-from .features import (BIN_DEG, FULL_LEFT, FULL_RIGHT, HALF_FOV_DEG, LABELS, MAX_RANGE, mirror,
-                       N_INPUTS, scan_features)
+from .features import (BIN_DEG, FULL_LEFT, FULL_RIGHT, HALF_FOV_DEG, K_SCALE, LABELS,
+                       MAX_RANGE, mirror, N_INPUTS, N_INPUTS_K, scan_features, with_curvature)
 from .model import balanced_accuracy, confusion, MLP, train
 
 N_CLASSES = len(LABELS)
@@ -73,9 +78,21 @@ def memory_dropped(ranges, filled, rng, share, where='all'):
     return out, rows
 
 
-def load(paths, source='all', dropout=0.0, seed=0, where='all'):
+def without_curvature(paths):
+    """Return the datasets that do not store the curvature (bc_extract before 2026-12-04)."""
+    out = []
+    for path in paths:
+        with np.load(path) as d:
+            if 'curvature' not in d.files:
+                out.append(path)
+    return out
+
+
+def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False):
     """
     Return (inputs, labels, train mask, validation mask, driving, scan topics, val_dropped).
+
+    curvature: append the curvature input (features.with_curvature; every dataset needs it).
 
     driving has one row (speed, turn radius, full-lock radius) per recording; nan where
     not stored. source: 'all', 'hand' (Ray drove) or 'rule' (the corner rule drove).
@@ -96,7 +113,12 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all'):
                 continue
             is_train, is_val = block_split(d['t'])
             ranges, label = d['ranges'][pick], d['label'][pick].astype(int)
-            xs.append(scan_features(ranges))
+            k = d['curvature'][pick] if curvature else None
+
+            def inputs(r, rows=slice(None)):
+                x = scan_features(r)
+                return with_curvature(x, k[rows]) if curvature else x
+            xs.append(inputs(ranges))
             ys.append(label)
             tr.append(is_train[pick])
             va.append(is_val[pick])
@@ -107,14 +129,14 @@ def load(paths, source='all', dropout=0.0, seed=0, where='all'):
                     copies, rows = memory_dropped(ranges[train_rows], filled[train_rows], rng,
                                                   dropout, where)
                     if len(rows):
-                        xs.append(scan_features(copies))
+                        xs.append(inputs(copies, train_rows[rows]))
                         ys.append(label[train_rows][rows])
                         tr.append(np.ones(len(rows), dtype=bool))
                         va.append(np.zeros(len(rows), dtype=bool))
                 val_rows = np.nonzero(is_val[pick])[0]
                 empty = np.array(ranges[val_rows], dtype=np.float32, copy=True)
                 empty[filled[val_rows]] = np.inf
-                vx.append(scan_features(empty))
+                vx.append(inputs(empty, val_rows))
                 vy.append(label[val_rows])
             driving.append([float(d[k]) if k in d.files else np.nan
                             for k in ('speed', 'turn_radius', 'full_turn_radius')])
@@ -180,10 +202,23 @@ def main(argv=None):
     ap.add_argument('--mirror', choices=('none', 'turns', 'all'), default='none',
                     help='mirrored copies: none (default; the car steers unlike both ways), '
                          'turns = left / straight / right only, all')
+    ap.add_argument('--curvature', choices=('auto', 'on', 'off'), default='auto',
+                    help="the car's curvature as one more input (2026-12-04); auto = when "
+                         'every dataset has it')
     args = ap.parse_args(argv)
 
+    missing = without_curvature(args.datasets)
+    if missing and args.curvature != 'off':
+        print('%s: %d of %d datasets have no curvature (bc_extract them again; runs without '
+              '/odometry/filtered cannot have it): %s%s'
+              % ('ERROR' if args.curvature == 'on' else 'WARNING', len(missing),
+                 len(args.datasets), ', '.join(missing[:5]), ' ...' if len(missing) > 5 else ''))
+        if args.curvature == 'on':
+            return 1
+    curvature = not missing and args.curvature != 'off'
+    print('curvature input: %s' % ('yes' if curvature else 'no'))
     loaded = load(args.datasets, args.source, args.memory_dropout, args.seed,
-                  args.memory_dropout_where)
+                  args.memory_dropout_where, curvature)
     if loaded is None:
         print('no samples of source %s in these datasets' % args.source)
         return 1
@@ -208,11 +243,12 @@ def main(argv=None):
           % (is_train.sum(), len(y_m), args.mirror, is_val.sum()))
 
     hidden = tuple(int(v) for v in args.hidden.split(','))
-    model = MLP(N_INPUTS, hidden=hidden, n_out=N_CLASSES, seed=args.seed)
+    n_in = N_INPUTS_K if curvature else N_INPUTS
+    model = MLP(n_in, hidden=hidden, n_out=N_CLASSES, seed=args.seed)
     epoch, loss = train(model, x_tr, y_tr, x_val, y_val, epochs=args.epochs, seed=args.seed,
                         sample_weight=class_weights(y_tr), val_weight=class_weights(y_val))
     print('network %d-%s-%d, %d parameters; best epoch %d, validation loss %.3f'
-          % (N_INPUTS, '-'.join(str(h) for h in hidden), N_CLASSES, model.n_parameters(),
+          % (n_in, '-'.join(str(h) for h in hidden), N_CLASSES, model.n_parameters(),
              epoch, loss))
 
     seen = np.bincount(y_val, minlength=N_CLASSES)
@@ -231,6 +267,7 @@ def main(argv=None):
                labels=LABELS, hidden=hidden, speed=speed, turn_radius=radius,
                full_turn_radius=full, scan_topics=topics, source=args.source,
                mirror=args.mirror, samples=int(len(y)), unseen=True,
+               curvature=bool(curvature), k_scale=K_SCALE,
                memory_dropout=float(args.memory_dropout),
                memory_dropout_where=args.memory_dropout_where,
                val_accuracy=float(table.trace() / max(table.sum(), 1)),

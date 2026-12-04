@@ -2,11 +2,13 @@
 import numpy as np
 import pytest
 from wro2026_imitation import extract
-from wro2026_imitation.dataset import (before_events, block_split, command_stats, label_of,
-                                       label_scans, NO_LABEL, scene_moved)
-from wro2026_imitation.features import (bin_beams, FULL_LEFT, FULL_RIGHT, LABELS, LEFT,
-                                        MAX_RANGE, mirror, N_BINS, N_INPUTS, RIGHT,
-                                        scan_features, STRAIGHT)
+from wro2026_imitation.dataset import (before_events, block_split, command_stats,
+                                       curvature_at, label_of, label_scans, NO_LABEL,
+                                       scene_moved)
+from wro2026_imitation.features import (bin_beams, FULL_LEFT, FULL_RIGHT, K_SCALE, LABELS,
+                                        LEFT, MAX_RANGE, mirror, N_BINS, N_INPUTS,
+                                        N_INPUTS_K, RIGHT, scan_features, STRAIGHT,
+                                        with_curvature)
 from wro2026_imitation.model import balanced_accuracy, confusion, MLP, train
 from wro2026_imitation.policy import check_model
 from wro2026_imitation.train import class_weights, main, memory_dropped, mirrored
@@ -88,6 +90,32 @@ def test_mirror_reverses_both_halves_separately():
     mirrored_scan = scan(2.0)
     mirrored_scan[[(BEAMS - k) % BEAMS for k in side]] = np.inf
     np.testing.assert_allclose(mirror(scan_features(r), [LEFT])[0], scan_features(mirrored_scan))
+
+
+def test_curvature_input_is_scaled_and_kept_within_one():
+    x = scan_features(np.stack([scan(1.0), scan(2.0), scan(0.5)]))
+    xk = with_curvature(x, [2.76, -3.43, 9.0])
+    assert xk.shape == (3, N_INPUTS_K) and np.array_equal(xk[:, :N_INPUTS], x)
+    assert xk[:, -1] == pytest.approx([2.76 / K_SCALE, -3.43 / K_SCALE, 1.0])
+    assert with_curvature(x[:1], 1.0)[0, -1] == pytest.approx(1.0 / K_SCALE)
+
+
+def test_mirror_turns_the_curvature_round():
+    r = scan(2.0)
+    r[[beam_at(d) for d in range(20, 60)]] = 0.4
+    x = with_curvature(scan_features(r), 2.0)
+    m, y = mirror(x, [FULL_LEFT])
+    plain, _ = mirror(scan_features(r), [FULL_LEFT])
+    assert np.array_equal(m[:, :N_INPUTS], plain) and m[0, -1] == pytest.approx(-x[0, -1])
+    assert y.tolist() == [FULL_RIGHT]
+
+
+def test_curvature_at_each_scan_is_the_drivers():
+    """Yaw rate / speed of the last odometry; slower than 0.02 m/s the last value stays."""
+    odom_t = [0.0, 0.1, 0.2, 0.3]
+    vx, wz = [0.1, 0.1, 0.01, 0.1], [0.0, 0.276, 0.5, -0.343]
+    k = curvature_at([-0.05, 0.05, 0.15, 0.25, 0.35], odom_t, vx, wz)
+    assert k.tolist() == pytest.approx([0.0, 0.0, 2.76, 2.76, -3.43])
 
 
 def test_memory_dropout_removes_filled_beams_only():
@@ -254,6 +282,18 @@ def test_recording_stores_labels_who_drove_speed_and_radii(tmp_path, monkeypatch
         assert stats == pytest.approx((0.1, 0.5, 0.35))
 
 
+def test_recording_stores_the_curvature_from_the_odometry(tmp_path, monkeypatch):
+    t = np.arange(0.0, 4.0, 0.1)
+    ranges = [np.float32(2.0 - 0.01 * k) * np.ones(BEAMS, np.float32) for k in range(len(t))]
+    b = bag(t, ranges, t - 0.01, np.full(len(t), 0.1), np.zeros(len(t)))
+    b.update(odom_t=t - 0.02, odom_vx=np.full(len(t), 0.1), odom_wz=np.where(t < 2.0, 0.0, 0.2))
+    monkeypatch.setattr(extract, 'read_bag', lambda uri, topic: b)
+    n = extract.extract(str(tmp_path))
+    with np.load(tmp_path / 'dataset.npz') as d:
+        k = d['curvature']
+        assert len(k) == n and k[0] == 0.0 and k[-1] == pytest.approx(2.0)
+
+
 def test_stand_recording_gives_no_samples(tmp_path, monkeypatch):
     t = np.arange(0.0, 5.0, 0.1)
     ranges = [np.full(BEAMS, 1.5, np.float32) for _ in t]       # the room does not move
@@ -302,3 +342,35 @@ def test_train_command_end_to_end(tmp_path, capsys):
     out_text = capsys.readouterr().out
     assert 'validation' in out_text and 'validation, no memory' in out_text
     assert main([data, '-o', out, '--source', 'rule']) == 1    # nobody but Ray drove
+
+
+def test_train_learns_from_the_curvature_what_the_scan_cannot_tell(tmp_path, capsys):
+    """
+    One and the same scan: full lock while the car is still turning, straight after.
+
+    Only the curvature tells them apart (2026-12-04: the corner rule ends its lock from
+    the steering's state). 'auto' takes it because the dataset has it; bc_node's check
+    accepts the model and the Driver feeds it (policy.model_policy: curvature).
+    """
+    rng = np.random.default_rng(2)
+    n = 1200
+    k = rng.choice([0.0, 2.76], n) + rng.normal(0.0, 0.1, n)
+    label = np.where(k > 1.4, FULL_LEFT, STRAIGHT).astype(np.int8)
+    r = np.full(BEAMS, 1.0, np.float32)
+    ranges = np.stack([r + rng.normal(0.0, 0.01, BEAMS).astype(np.float32) for _ in range(n)])
+    data = str(tmp_path / 'dataset.npz')
+    np.savez(data, ranges=ranges, label=label, t=np.arange(n) * 0.1,
+             source=np.zeros(n, np.int8), speed=0.1, turn_radius=0.5, full_turn_radius=0.35,
+             scan_topic='/scan_filled', filled=np.zeros((n, BEAMS), dtype=bool),
+             curvature=k.astype(np.float32))
+    out = str(tmp_path / 'model.npz')
+    assert main([data, '-o', out, '--epochs', '60']) == 0
+    model, meta = MLP.load(out)
+    check_model(model, meta)
+    assert model.w[0].shape[0] == N_INPUTS_K and meta['curvature'] is True
+    x = scan_features(r)
+    assert model.predict(with_curvature(x, 2.76))[0] == FULL_LEFT
+    assert model.predict(with_curvature(x, 0.0))[0] == STRAIGHT
+    assert 'curvature input: yes' in capsys.readouterr().out
+    assert main([data, '-o', out, '--epochs', '5', '--curvature', 'off']) == 0
+    assert MLP.load(out)[0].w[0].shape[0] == N_INPUTS

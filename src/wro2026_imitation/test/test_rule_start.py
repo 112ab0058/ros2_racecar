@@ -2,8 +2,9 @@
 import math
 
 import numpy as np
+import pytest
 from wro2026_imitation.corner import CornerPolicy, FULL_LEFT, STRAIGHT
-from wro2026_imitation.features import LEFT, N_INPUTS
+from wro2026_imitation.features import K_SCALE, LEFT, N_INPUTS, N_INPUTS_K
 from wro2026_imitation.model import MLP
 from wro2026_imitation.policy import Driver, model_policy, OK, state_text
 from wro2026_imitation.rule_start import NETWORK, RuleStart
@@ -54,6 +55,22 @@ def test_rule_until_the_first_corner_is_done_then_the_network():
     assert d.handed and d.state == NETWORK and rule.calls == 9
     assert rule.events[-1][1] == 'handed to the network'
     assert d.direction == 'ccw' and d.corners == 1
+
+
+def test_a_curvature_network_gets_the_cars_curvature_after_the_hand_over():
+    seen = []
+
+    def net(x):
+        seen.append(np.array(x))
+        return LEFT, None
+    net.unseen, net.curvature = True, True
+    d = RuleStart(ScriptedRule(), net)
+    d.on_odom(0.0, 0.0, 0.0, 0.1, -0.343)
+    r = np.full(BEAMS, 0.5, np.float32)
+    for _ in range(10):
+        d(r, 0.0, INC)
+    assert seen and seen[-1].shape == (1, N_INPUTS_K)
+    assert seen[-1][0, -1] == pytest.approx(-3.43 / K_SCALE)
 
 
 def test_reset_and_planned_turn_belong_to_the_rule_until_the_hand_over():

@@ -11,6 +11,7 @@ MAX_CMD_AGE = 0.2       # s; a scan without a command this fresh is not used
 # the firmware's minimum); 0.42 m lies between them.
 FULL_SPLIT = 0.42
 NO_LABEL = -1
+MIN_SPEED_K = 0.02      # m/s; slower, the curvature stays at its last value (Driver.on_odom)
 
 
 def label_of(vx, wz):
@@ -34,6 +35,23 @@ def label_scans(scan_t, cmd_t, cmd_vx, cmd_wz, max_age=MAX_CMD_AGE):
         if c >= 0 and scan_t[s] - cmd_t[c] <= max_age:
             labels[s] = label_of(cmd_vx[c], cmd_wz[c])
     return labels
+
+
+def curvature_at(scan_t, odom_t, odom_vx, odom_wz, min_speed=MIN_SPEED_K):
+    """
+    Return the car's curvature (1/m, + = left) at each scan, as the Driver had it then.
+
+    Yaw rate / speed of the last odometry at or before the scan (features.with_curvature);
+    while slower than min_speed the last value stays (Driver.on_odom: stopped, the
+    steering stays where it was); 0 before the first one.
+    """
+    k, ks = 0.0, np.zeros(len(odom_t))
+    for i, (v, w) in enumerate(zip(odom_vx, odom_wz)):
+        if abs(v) > min_speed:
+            k = w / v
+        ks[i] = k
+    last = np.searchsorted(np.asarray(odom_t), np.asarray(scan_t), side='right') - 1
+    return np.where(last >= 0, ks[np.maximum(last, 0)] if len(ks) else 0.0, 0.0)
 
 
 def command_stats(cmd_vx, cmd_wz):

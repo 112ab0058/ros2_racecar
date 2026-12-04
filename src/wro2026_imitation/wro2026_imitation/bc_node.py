@@ -137,10 +137,11 @@ class BcNode(Node):
             radius = radius or meta.get('turn_radius') or 0.0
             # full lock: the recordings' radius, as speed and turn radius (2026-11-25)
             full_radius = meta.get('full_turn_radius') or full_radius
-            about = ' (%s, %d labels, trained %s from %s, %s samples, validation %.0f %%)' % (
-                p['model'], len(meta.get('labels', ())), meta.get('trained', '?'),
-                meta.get('source', 'hand'), meta.get('samples', '?'),
-                100.0 * meta.get('val_accuracy', float('nan')))
+            about = (' (%s, %d labels, trained %s from %s, %s samples, validation %.0f %%%s)'
+                     % (p['model'], len(meta.get('labels', ())), meta.get('trained', '?'),
+                        meta.get('source', 'hand'), meta.get('samples', '?'),
+                        100.0 * meta.get('val_accuracy', float('nan')),
+                        ', curvature input' if decide.curvature else ''))
             if p['rule_start']:
                 rule = CornerPolicy(p['direction'], corner_ahead=p['corner_ahead'],
                                     turn_deg=p['turn_deg'], entry_offset=p['entry_offset'],

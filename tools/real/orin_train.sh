@@ -11,7 +11,9 @@
 # runs:   default = every ~/r550_map/*_auto folder with a bag/ (all orin_auto.sh runs)
 # FRESH=1 extracts every run again (after a change to bc_extract); otherwise a run that
 # already has dataset.npz is not read again, unless the file has no 'filled' (made before
-# 2026-11-29: bc_train's memory dropout needs which beams the memory / camera filled).
+# 2026-11-29: bc_train's memory dropout needs which beams the memory / camera filled) or no
+# 'curvature' (made before 2026-12-04: the network's curvature input; bc_train uses it only
+# when every dataset has it, so pass the runs of the rule of 2026-12-04 on).
 #
 # 1. bc_extract: each run -> <run>/dataset.npz (/scan_filled + executed command, 5 labels;
 #    drops stand tests and the 1.5 s before each too-close stop)
@@ -45,7 +47,7 @@ fi
 TODO=()
 for d in "${RUNS[@]}"; do
     if [ "${FRESH:-0}" = 1 ] || [ ! -f "$d/dataset.npz" ] || ! python3 -c \
-        "import sys, numpy; sys.exit(0 if 'filled' in numpy.load(sys.argv[1]).files else 1)" \
+        "import sys, numpy; f = numpy.load(sys.argv[1]).files; sys.exit(0 if 'filled' in f and 'curvature' in f else 1)" \
         "$d/dataset.npz" 2>/dev/null; then
         TODO+=("$d")
     fi

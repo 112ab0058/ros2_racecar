@@ -18,7 +18,7 @@ until it has finished its first corner (corners >= 1 and back in state follow), 
 (policy.model_policy) decides every scan. The hand-over is logged in the rule's events.
 """
 from .corner import FOLLOW
-from .features import scan_features
+from .features import scan_features, with_curvature
 
 NETWORK = 'network'      # state after the hand-over (policy.CORNER_TEXT)
 
@@ -33,6 +33,8 @@ class RuleStart:
         self.rule = rule
         self.net = net
         self.unseen = getattr(net, 'unseen', False)
+        self.curvature = getattr(net, 'curvature', False)   # the net takes it (2026-12-04)
+        self.k_now = 0.0            # the car's curvature (1/m), as Driver.on_odom
         self.handed = False
 
     @property
@@ -56,8 +58,10 @@ class RuleStart:
         return NETWORK if self.handed else self.rule.state
 
     def on_odom(self, x, y, yaw, vx=None, wz=None):
-        """Pass the pose on to the rule."""
+        """Pass the pose on to the rule; keep the curvature for the network."""
         self.rule.on_odom(x, y, yaw, vx, wz)
+        if vx is not None and wz is not None and abs(vx) > 0.02:
+            self.k_now = wz / vx    # stopped: the steering stays where it was
 
     def planned_turn(self):
         """Return the rule's turn in progress (Driver's predicted stop), none after."""
@@ -75,7 +79,8 @@ class RuleStart:
     def __call__(self, ranges, angle_min, angle_increment):
         """Decide from one filled scan: (label, probabilities or None)."""
         if self.handed:
-            return self.net(scan_features(ranges, unseen=self.unseen))
+            x = scan_features(ranges, unseen=self.unseen)
+            return self.net(with_curvature(x, self.k_now) if self.curvature else x)
         label, probs = self.rule(ranges, angle_min, angle_increment)
         if self.rule.corners >= 1 and self.rule.state == FOLLOW:
             self.handed = True

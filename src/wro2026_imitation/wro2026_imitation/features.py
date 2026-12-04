@@ -14,6 +14,15 @@ went to full lock before it moved (both directions) because the island right bes
 start had no points yet (black wall closer than ~0.47 m, scan memory still empty) and
 that looked like the island ending at a corner (LOGBOOK 11-28). Models trained before
 take the first half only (scan_features(..., unseen=False)).
+
+Curvature since 2026-12-04 (with_curvature): one more input, the car's curvature now (1/m,
+odometry: yaw rate / speed, as Driver.k_now), divided by K_SCALE. The scan alone does not
+tell a car in the middle of a full lock from one about to leave it, and since 2026-12-04
+the corner rule decides from that state (the steering's lag: when to end the lock, which
+small turn on a straight). 2-D field, rule demonstrations, 0.40 m corridors, 2 seeds x 24
+starts x 3 laps: the network without it drove clockwise 0 of 24 (too close half a lap in)
+and left a full lock mid-turn in 14 % of its locks (the car: 11 of 37 on 12-02); with it
+22 / 24 clockwise (24 / 24 after the rule's start) and 6 %.
 """
 from functools import lru_cache
 
@@ -24,6 +33,8 @@ BIN_DEG = 5.0
 N_BINS = int(round(2 * HALF_FOV_DEG / BIN_DEG))
 N_INPUTS = 2 * N_BINS   # closest return per bin + share of beams without a return
 MAX_RANGE = 3.0     # m; farther returns and beams without a return count as this
+K_SCALE = 4.0       # 1/m; the curvature input is curvature / K_SCALE, kept within +-1
+N_INPUTS_K = N_INPUTS + 1   # with the curvature input (with_curvature)
 
 LEFT, STRAIGHT, RIGHT = 0, 1, 2
 # full lock (2026-11-25): the corner technique needs it, so the network learns it too.
@@ -80,15 +91,30 @@ def scan_features(ranges, unseen=True):
     return np.concatenate([x, u.astype(x.dtype)], axis=1)
 
 
+def with_curvature(x, k):
+    """
+    Return the inputs x (rows of scan_features) with the curvature input appended.
+
+    k: the car's curvature (1/m, + = left), one value or one per row; it becomes
+    k / K_SCALE, kept within +-1 (a slow car's yaw rate / speed can jump).
+    """
+    x = np.atleast_2d(x)
+    k = np.clip(np.asarray(k, dtype=x.dtype).reshape(-1, 1) / K_SCALE, -1.0, 1.0)
+    return np.concatenate([x, np.broadcast_to(k, (len(x), 1)).astype(x.dtype)], axis=1)
+
+
 def mirror(x, y):
     """
     Return left-right mirrored copies: reversed inputs, left and right labels swapped.
 
-    With both halves (N_INPUTS columns) each half is reversed on its own.
+    With both halves (N_INPUTS columns) each half is reversed on its own; the curvature
+    input (N_INPUTS_K columns) changes sign.
     """
     x = np.atleast_2d(x)
-    if x.shape[1] == N_INPUTS:
-        m = np.concatenate([x[:, :N_BINS][:, ::-1], x[:, N_BINS:][:, ::-1]], axis=1)
+    if x.shape[1] in (N_INPUTS, N_INPUTS_K):
+        m = np.concatenate([x[:, :N_BINS][:, ::-1], x[:, N_BINS:N_INPUTS][:, ::-1]], axis=1)
+        if x.shape[1] == N_INPUTS_K:
+            m = np.concatenate([m, -x[:, N_INPUTS:]], axis=1)
     else:
         m = x[:, ::-1]
     return m, SWAP[np.asarray(y)]
