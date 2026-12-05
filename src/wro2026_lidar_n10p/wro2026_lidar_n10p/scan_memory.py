@@ -26,10 +26,20 @@ Since 2026-12-04 the camera also clears, and only its middle counts:
             neighbours) is dropped. The lidar
             cannot clear there (no returns from the black walls up close) and its 5 cm
             clear_margin is wider than the 1-3 cm the wrong points sit inside the wall.
-  camera view  only wall points within camera_bearing_deg of straight ahead are used:
-            against the lidar (same beam, same moment, 11-28 / 12-02 field, 60 000
-            pairs) the camera reads the wall 1.4 cm short in the middle of the image but
-            4.2-4.4 cm short at 25-40 deg.
+  camera view  wall points within camera_bearing_deg of straight ahead are used like the
+            lidar's: against the lidar (same beam, same moment, 11-28 / 12-02 field,
+            60 000 pairs) the camera reads the wall 1.4 cm short in the middle of the
+            image but 4.2-4.4 cm short at 25-40 deg.
+  side points  the points beyond camera_bearing_deg (SIDE_CAMERA) only fill what nothing
+            else fills: a cell already holding a point keeps it, a beam takes a side point
+            only when no other point fills it, and on_scan marks those beams
+            (filled_by_side_camera) so the stop and the room checks can leave them out while
+            the corner rule still sees the wall whole. Until 2026-12-05 they were dropped:
+            with corridors of 40 cm the camera then saw no side wall at all (it reports
+            wall bottoms up to 0.5 m, +-25 deg reaches 0.21 m to the side), the island
+            beside a car at the start (memory empty, the lidar blind to black walls up
+            close) broke off 0.30 m ahead and the rule took that for the island's end:
+            replaying the 22 field runs, stops before moving 5 -> 44 (LOGBOOK 12-05).
 Replaying the 18 field runs of 11-28 / 12-02 through the predicted stop: 137 stops with
 the memory before, 108 with camera clearing, 97 with both (the rest: points at the
 car's front corners, 10-18 cm from the lidar, that neither sees when the car stops).
@@ -39,7 +49,10 @@ import math
 
 import numpy as np
 
-LIDAR, CAMERA = 0, 1
+LIDAR, CAMERA, SIDE_CAMERA = 0, 1, 2
+SPIN_CURV = 4.0    # 1/m: the tightest turn (full lock right 0.29 m = 3.4 1/m) and margin
+SPIN_WZ = 0.02     # rad/s: odometry turning more than SPIN_CURV * |vx| + this ...
+SPIN_TIME = 0.5    # s: ... for this long has a heading not to be trusted (on_odom)
 
 
 class ScanMemory:
@@ -69,19 +82,44 @@ class ScanMemory:
         self.camera_bearing = (None if camera_bearing_deg is None
                                else math.radians(camera_bearing_deg))
         self.camera_cleared = 0          # points the camera cleared so far
+        self.spinning = False            # odometry turns on the spot: store nothing
+        self.spin_since = None           # stamp the turn the wheels cannot explain began
+        self.spin_cleared = 0            # points dropped for that so far
         self.pts = np.zeros((0, 2))      # x, y in the odom frame
         self.born = np.zeros(0)          # time the point was stored
         self.born_odo = np.zeros(0)      # driven distance when it was stored
-        self.src = np.zeros(0, dtype=np.int8)    # LIDAR or CAMERA
+        self.src = np.zeros(0, dtype=np.int8)    # LIDAR, CAMERA or SIDE_CAMERA
         self.pose = None                 # x, y, yaw of base_link in odom
         self.odo = 0.0                   # driven distance so far
         self.filled_by_camera = None     # after on_scan: filled beams that came from the camera
 
-    def on_odom(self, x, y, yaw):
-        """Store the newest base_link pose in the odom frame; adds to the driven distance."""
+    def on_odom(self, x, y, yaw, vx=None, wz=None, t=None):
+        """
+        Store the newest base_link pose in the odom frame; adds to the driven distance.
+
+        vx, wz, t: the odometry's twist and stamp (s), if known. An Ackermann car turns
+        at most |vx| / (tightest radius): odometry that turns more (|wz| > SPIN_CURV *
+        |vx| + SPIN_WZ) for SPIN_TIME has a heading that cannot be trusted (a wrong gyro
+        zero, or the car turned by hand). Then the memory is dropped and nothing is stored
+        until it ends: placed with that heading, one wall became arcs round the lidar
+        (2026-12-05 field, gyro zero -0.086 rad/s: 187 deg in 38 s standing; LOGBOOK 12-06).
+        SPIN_TIME keeps a car slowing down in a tight turn (wheel speed and gyro a few
+        samples apart) from dropping it: on the 11-28 / 12-02 runs only hands turning the
+        car after a lock last that long.
+        """
         if self.pose is not None:
             self.odo += math.hypot(x - self.pose[0], y - self.pose[1])
         self.pose = (x, y, yaw)
+        if vx is None or wz is None or t is None or abs(wz) <= SPIN_CURV * abs(vx) + SPIN_WZ:
+            self.spin_since = None
+            self.spinning = False
+            return
+        if self.spin_since is None:
+            self.spin_since = t
+        self.spinning = t - self.spin_since >= SPIN_TIME
+        if self.spinning and len(self.pts):
+            self.spin_cleared += len(self.pts)
+            self._keep(np.zeros(len(self.pts), dtype=bool))
 
     def _laser_pose(self, pose=None):
         x, y, yaw = pose or self.pose
@@ -99,6 +137,7 @@ class ScanMemory:
         """
         r = np.asarray(ranges, dtype=float)
         self.filled_by_camera = np.zeros(len(r), dtype=bool)
+        self.filled_by_side_camera = np.zeros(len(r), dtype=bool)
         if self.pose is None:
             return r.copy(), np.zeros(len(r), dtype=bool)
         lx, ly, yaw = self._laser_pose()
@@ -135,16 +174,19 @@ class ScanMemory:
                 src.append(s[use])
             idx, err = np.concatenate(idx), np.concatenate(err)
             val, src = np.concatenate(val), np.concatenate(src)
-            order = np.lexsort((err, idx))                  # by beam, then by direction error
+            # by beam, side camera points last (they only fill what nothing else does),
+            # then by direction error
+            order = np.lexsort((err, src == SIDE_CAMERA, idx))
             first = np.unique(idx[order], return_index=True)[1]
             best[idx[order][first]] = val[order][first]
             best_src[idx[order][first]] = src[order][first]
         mask = np.isfinite(best) & ~valid
         out[mask] = best[mask]
         self.filled_by_camera = mask & (best_src == CAMERA)
+        self.filled_by_side_camera = mask & (best_src == SIDE_CAMERA)
         # remember the new near returns
         new = valid & (r < self.remember_range)
-        if new.any():
+        if new.any() and not self.spinning:
             self._add(_to_odom(r, new, lx, ly, yaw, angle_min, angle_increment), t, LIDAR)
         return out, mask
 
@@ -153,7 +195,8 @@ class ScanMemory:
         Remember the wall points of one camera frame (ranges seen from the lidar).
 
         First the frame clears the remembered points it sees the floor beyond (camera
-        clear); only beams within camera_bearing_deg of straight ahead are used.
+        clear, beams within camera_bearing_deg of straight ahead only); the beams beyond
+        are side points: stored only in cells holding no point (see "side points").
         pose: (x, y, yaw) of base_link in odom when the frame was taken; None = the newest
         pose. Returns how many of the frame's beams were used (0 before the first pose);
         the memory keeps one point per cell, so it may store fewer.
@@ -162,10 +205,12 @@ class ScanMemory:
         r = np.asarray(ranges, dtype=float)
         n = len(r)
         ok = np.isfinite(r) & (r > 0)
+        side = np.zeros(n, dtype=bool)
         if self.camera_bearing is not None:
             bearing = _wrap(angle_min + angle_increment * np.arange(n))   # 0 = straight ahead
-            ok &= np.abs(bearing) <= self.camera_bearing
-        if pose is None or not ok.any():
+            side = ok & (np.abs(bearing) > self.camera_bearing)
+            ok &= ~side
+        if pose is None or not (ok.any() or side.any()) or self.spinning:
             return 0
         lx, ly, yaw = self._laser_pose(pose)
         if self.camera_clear is not None and len(self.pts):
@@ -180,8 +225,18 @@ class ScanMemory:
             if seen.any():
                 self.camera_cleared += int(seen.sum())
                 self._keep(~seen)
-        self._add(_to_odom(r, ok, lx, ly, yaw, angle_min, angle_increment), t, CAMERA)
-        return int(ok.sum())
+        if ok.any():
+            self._add(_to_odom(r, ok, lx, ly, yaw, angle_min, angle_increment), t, CAMERA)
+        if side.any():
+            p = _to_odom(r, side, lx, ly, yaw, angle_min, angle_increment)
+            if len(self.pts):
+                taken = set(map(tuple, np.floor(self.pts / self.cell).astype(np.int64)))
+                free = np.array([tuple(k) not in taken
+                                 for k in np.floor(p / self.cell).astype(np.int64)], bool)
+                p = p[free]
+            if len(p):
+                self._add(p, t, SIDE_CAMERA)
+        return int(ok.sum() + side.sum())
 
     def _seen_from(self, lx, ly, yaw, angle_min, angle_increment, n):
         """

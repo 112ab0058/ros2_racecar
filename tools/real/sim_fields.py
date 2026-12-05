@@ -125,7 +125,7 @@ def drive(field, direction, start, lat, head, seed, laps, rule_direction=None,
             mem.add_camera(t, camera_view(field, car, rng=rng, max_range=0.5), 0.0, INC)
             r = lidar(field, car, rng=rng, partial=True)
             r, remembered = mem.on_scan(t, r, 0.0, INC)
-            driver.on_scan(t, r, 0.0, INC, remembered)
+            driver.on_scan(t, r, 0.0, INC, remembered, mem.filled_by_side_camera)
             vx, wz, decision, reason = driver.command(t)
             if decision == STOP:
                 why = 'done' if policy.state == DONE else reason

@@ -11,6 +11,8 @@ Publishes:
   /imu/data_raw               sensor_msgs/Imu    (same, gyro as the STM32 sends it)
   /battery                    sensor_msgs/BatteryState
   /diagnostics                diagnostic_msgs/DiagnosticArray
+Subscribes (read only): /scan (zupt_scan_topic) to tell a wrong gyro zero from a real
+turn: a standing car whose lidar scene does not turn re-zeroes the gyro (zupt.py).
 
 Protocol: see protocol.py (official WHEELTEC document, 24-byte frames,
 20 Hz by default). Signs and axes are as the document describes them and
@@ -25,12 +27,13 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import BatteryState, Imu
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import BatteryState, Imu, LaserScan
 from tf2_ros import TransformBroadcaster
 
 from .feedback import monotonic, OdomIntegrator, quaternion_from_yaw, RateMeter
 from .protocol import BAUD_RATE, FeedbackStream
-from .zupt import GyroBias
+from .zupt import GyroBias, ScanStill
 
 UNUSED_COVARIANCE = 1.0e6  # z / roll / pitch are not estimated (planar odometry)
 
@@ -64,7 +67,12 @@ PARAMETERS = [
     ('zupt_enable', True, 'learn the gyro bias while the wheels are still, subtract it'),
     ('zupt_still_time', 1.0, 'wheels still this long (s) before learning'),
     ('zupt_time_constant', 5.0, 'low-pass time constant of the bias (s)'),
-    ('zupt_max_rate', 0.01, 'ignore gyro samples further than this from the bias (rad/s)'),
+    ('zupt_max_rate', 0.01, 'ignore gyro samples further than this from the bias (rad/s), '
+                            'unless the lidar says the car does not turn (then re-zero)'),
+    ('zupt_scan_topic', '/scan', 'lidar scan that tells a wrong gyro zero (power-on) from a '
+                                 'real turn: still scene + steady reading = bias, re-zeroed; '
+                                 "'' = off (2026-12-05: a -0.086 rad/s zero turned the EKF "
+                                 '5 deg/s with the car standing)'),
 ]
 
 
@@ -124,6 +132,7 @@ class R550Feedback(Node):
                                   still_time=self.p['zupt_still_time'],
                                   time_constant=self.p['zupt_time_constant'],
                                   max_rate=self.p['zupt_max_rate'])
+        self.scan_still = ScanStill()
         self.rate = RateMeter(window=2.0)
         self.last_frame_time = None
         self.last_fb = None
@@ -135,6 +144,10 @@ class R550Feedback(Node):
         self.bat_pub = self.create_publisher(BatteryState, 'battery', 10)
         self.diag_pub = self.create_publisher(DiagnosticArray, 'diagnostics', 10)
         self.tf_pub = TransformBroadcaster(self) if self.p['publish_odom_tf'] else None
+
+        if self.p['zupt_scan_topic']:
+            self.create_subscription(LaserScan, self.p['zupt_scan_topic'], self._on_scan,
+                                     qos_profile_sensor_data)
 
         self.reader = SerialReader(self.p['port'], self.p['baud'], self._on_frame,
                                    self._on_read_error)
@@ -151,13 +164,18 @@ class R550Feedback(Node):
         except Exception:
             print(text, file=sys.stderr, flush=True)
 
+    def _on_scan(self, msg):
+        with self.lock:
+            self.scan_still.add(monotonic(), msg.ranges)
+
     def _on_frame(self, now, fb):
         with self.lock:
             vx = fb.vx * self.p['vx_scale']
             wz = fb.wz * self.p['wz_scale']
             self.odom.update(now, vx, wz)
             x, y, yaw = self.odom.x, self.odom.y, self.odom.yaw
-            gx, gy, gz = self.gyro_bias.update(now, vx, wz, fb.gyro_x, fb.gyro_y, fb.gyro_z)
+            gx, gy, gz = self.gyro_bias.update(now, vx, wz, fb.gyro_x, fb.gyro_y, fb.gyro_z,
+                                               scene_still=self.scan_still.still(now))
             gyro = (gx, gy, gz * self.p['gyro_scale'])
             self.rate.tick(now)
             self.last_frame_time = now
@@ -246,6 +264,7 @@ class R550Feedback(Node):
             rate = self.rate.rate(now)
             gaps = self.odom.gaps
             bias, learning = list(self.gyro_bias.bias), self.gyro_bias.learning
+            rezeros, still = self.gyro_bias.rezeros, self.scan_still.still(now)
         stream = self.reader.stream
         age = None if last_t is None else now - last_t
         level, msgs = DiagnosticStatus.OK, []
@@ -275,6 +294,8 @@ class R550Feedback(Node):
             'odom_gaps': str(gaps),
             'gyro_bias_z': f'{bias[2]:+.6f}',
             'zupt_learning': str(learning),
+            'zupt_rezeros': str(rezeros),
+            'lidar_scene_still': str(still),
             'battery_v': 'unknown' if fb is None else f'{fb.voltage:.2f}',
             # not the Motor switch (reads 0 with the switch at OFF); meaning UNKNOWN
             'flag_stop': 'unknown' if fb is None else str(fb.stop_flag),

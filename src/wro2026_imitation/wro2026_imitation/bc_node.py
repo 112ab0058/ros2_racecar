@@ -265,11 +265,14 @@ class BcNode(Node):
         self.driver.on_executed(time.monotonic(), msg.linear.x, msg.angular.z)
 
     def _on_scan(self, msg):
-        remembered = None
+        remembered = side = None
         if self.memory_marks and len(msg.intensities) == len(msg.ranges):
             remembered = [v >= 1.0 for v in msg.intensities]
+            # scan_memory_node: 3 = the camera's side points (only fill gaps, read the wall
+            # ~4 cm short): the corner rule sees them, the stop and room checks do not
+            side = [v >= 3.0 for v in msg.intensities]
         self.driver.on_scan(time.monotonic(), msg.ranges, msg.angle_min, msg.angle_increment,
-                            remembered)
+                            remembered, side)
         started = self.body.started
         if self.body.on_scan(msg.ranges, msg.angle_min, msg.angle_increment, remembered,
                              self.odo):  # orin_auto.sh and the launcher page show this line

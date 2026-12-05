@@ -111,7 +111,7 @@ def run(direction, policy, laps, start, lat, head, seed, record=False, nudge=0.0
             mem.add_camera(t, camera_view(field, car, rng=rng, max_range=0.5), 0.0, INC)
             r = lidar(field, car, rng=rng, partial=True)
             r, remembered = mem.on_scan(t, r, 0.0, INC)
-            driver.on_scan(t, r, 0.0, INC, remembered)
+            driver.on_scan(t, r, 0.0, INC, remembered, mem.filled_by_side_camera)
             vx, wz, decision, reason = driver.command(t)
             if decision == STOP:
                 return False, reason, abs(turned) / (2 * math.pi), clear, xs, ys

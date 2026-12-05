@@ -33,7 +33,7 @@ class ScriptedRule:
     def reset(self):
         self.resets += 1
 
-    def __call__(self, ranges, angle_min, angle_increment):
+    def __call__(self, ranges, angle_min, angle_increment, side=None):
         state = self.script[min(self.calls, len(self.script) - 1)]
         self.calls += 1
         if state == 'turn' and self.state != 'turn':

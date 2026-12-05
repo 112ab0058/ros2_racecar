@@ -336,6 +336,30 @@ def test_a_stopped_car_centres_its_steering_and_the_path_follows_it():
     assert abs(poses[-1][2]) < math.radians(0.5)              # was 8 deg of left lock
 
 
+def test_the_stop_leaves_the_cameras_side_points_out_but_the_policy_gets_them():
+    """
+    Side points (scan_memory_node intensity 3) from the camera read the wall ~4 cm short.
+
+    They fill gaps so the corner rule sees the wall whole; the stop does not latch on them.
+    """
+    seen = []
+
+    class Rule:
+        takes_ranges = takes_side = True
+
+        def __call__(self, r, a0, inc, side=None):
+            seen.append((np.isfinite(r).sum(), None if side is None else int(side.sum())))
+            return STRAIGHT, None
+    r = put(0.0, 0.13)                                      # 2 cm in front of the bumper
+    side = np.zeros(BEAMS, dtype=bool)
+    side[0] = True
+    d = Driver(Rule(), 0.1, 0.5)
+    d.on_scan(0.0, r, 0.0, INC, [True] * BEAMS, side)
+    assert d.command(0.05)[3] == OK and seen[-1] == (1, 1)  # the rule still got the point
+    d.on_scan(0.1, r, 0.0, INC)                             # not a side point: latches
+    assert d.command(0.15)[3] == TOO_CLOSE
+
+
 def test_odometry_that_is_not_finite_is_ignored():
     """A NaN yaw rate made the trim NaN (sent as full left lock) and hid every wall."""
     d = trimmed()

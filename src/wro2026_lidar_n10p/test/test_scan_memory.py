@@ -3,7 +3,8 @@ import math
 
 import numpy as np
 import pytest
-from wro2026_lidar_n10p.scan_memory import PoseHistory, ScanMemory
+from wro2026_lidar_n10p.scan_memory import (CAMERA, LIDAR, PoseHistory, ScanMemory,
+                                            SIDE_CAMERA)
 
 N = 480
 INC = 2 * math.pi / N
@@ -246,17 +247,42 @@ def test_the_camera_clears_from_where_the_frame_was_taken():
         assert mem.camera_cleared == cleared
 
 
-def test_only_the_middle_of_the_camera_image_counts():
-    """At 25-40 deg the camera reads the wall 4.2-4.4 cm short (11-28 / 12-02 field)."""
+def test_the_side_of_the_camera_image_is_kept_apart():
+    """
+    At 25-40 deg the camera reads the wall 4.2-4.4 cm short (11-28 / 12-02 field).
+
+    Those points are stored as SIDE_CAMERA (12-04 to 12-05 they were dropped, and with
+    40 cm corridors the camera then saw no side wall at all: LOGBOOK 12-05 field).
+    """
     cam = np.full(N, np.inf)
     cam[beam(20)] = cam[beam(-20)] = 0.3
     cam[beam(30)] = cam[beam(-35)] = 0.3
     mem = ScanMemory(laser_x=0.0)
     mem.on_odom(0.0, 0.0, 0.0)
-    assert mem.add_camera(0.0, cam, 0.0, INC) == 2
+    assert mem.add_camera(0.0, cam, 0.0, INC) == 4
+    assert sorted(mem.src.tolist()) == [CAMERA, CAMERA, SIDE_CAMERA, SIDE_CAMERA]
     every = ScanMemory(laser_x=0.0, camera_bearing_deg=None, camera_clear=None)
     every.on_odom(0.0, 0.0, 0.0)
     assert every.add_camera(0.0, cam, 0.0, INC) == 4             # before 2026-12-04
+    assert set(every.src.tolist()) == {CAMERA}
+
+
+def test_side_points_only_fill_what_nothing_else_fills():
+    """A side point never replaces a stored point, and a beam takes it only as the last."""
+    mem = ScanMemory(laser_x=0.0)
+    mem.on_odom(0.0, 0.0, 0.0)
+    r = np.full(N, np.inf)
+    r[beam(30)] = 0.40                                       # a lidar point at 30 deg
+    mem.on_scan(0.0, r, 0.0, INC)
+    cam = np.full(N, np.inf)
+    cam[beam(30)] = 0.40                                     # the same cell: not stored
+    cam[beam(35)] = 0.40                                     # an empty cell: stored
+    mem.add_camera(0.1, cam, 0.0, INC)
+    assert sorted(mem.src.tolist()) == [LIDAR, SIDE_CAMERA]
+    out, mask = mem.on_scan(0.2, np.full(N, np.inf), 0.0, INC)
+    assert mask[beam(30)] and not mem.filled_by_side_camera[beam(30)]
+    assert mask[beam(35)] and mem.filled_by_side_camera[beam(35)]
+    assert not mem.filled_by_camera[beam(35)]
 
 
 def test_pose_history_interpolates_and_refuses_gaps():
@@ -275,3 +301,49 @@ def test_pose_history_interpolates_and_refuses_gaps():
     h.add(10.05, 9.0, 9.0, 0.0)                               # out of order: ignored
     h.add(13.0, 1.0, 0.0, 0.0)
     assert len(h.poses) == 1                                  # older than 2 s dropped
+
+
+def test_odometry_turning_on_the_spot_drops_the_memory():
+    """
+    An Ackermann car cannot turn standing: such odometry has a heading not to be trusted.
+
+    12-05 field: a wrong gyro zero turned the standing car's heading 5 deg/s and the
+    memory smeared one wall into arcs round the lidar (LOGBOOK 12-06).
+    """
+    mem = ScanMemory()
+    mem.on_odom(0.0, 0.0, 0.0, 0.0, 0.0, 10.0)
+    drive(mem, [0.0])
+    assert len(mem.pts) > 0 and not mem.spinning
+    mem.on_odom(0.0, 0.0, 0.01, 0.0, -0.086, 10.1)          # standing, the heading turns
+    assert not mem.spinning and len(mem.pts) > 0            # not yet SPIN_TIME
+    mem.on_odom(0.0, 0.0, 0.05, 0.0, -0.086, 10.6)
+    assert mem.spinning and len(mem.pts) == 0 and mem.spin_cleared > 0
+    mem.on_scan(0.2, corridor_scan(0.0), 0.0, INC)
+    assert len(mem.pts) == 0                                # nothing stored meanwhile
+    cam = np.full(N, np.inf)
+    cam[beam(10)] = 0.3
+    assert mem.add_camera(0.3, cam, 0.0, INC) == 0
+    mem.on_odom(0.0, 0.0, 0.05, 0.0, 0.0, 10.7)             # the heading holds again
+    mem.on_scan(0.4, corridor_scan(0.0), 0.0, INC)
+    assert len(mem.pts) > 0 and not mem.spinning
+
+
+def test_a_tight_turn_slowing_down_keeps_the_memory():
+    """
+    Full lock right (0.29 m) turns 3.4 x vx; slowing down, wheels and gyro differ a moment.
+
+    11-28 / 12-02 runs: single samples with vx < 0.01 m/s and wz > 0.02 rad/s while
+    driving; dropping the memory there changed the replayed stops (LOGBOOK 12-06).
+    """
+    mem = ScanMemory()
+    mem.on_odom(0.0, 0.0, 0.0, 0.0, 0.0, 10.0)
+    drive(mem, [0.0])
+    n = len(mem.pts)
+    for i, (vx, wz) in enumerate([(0.1, 0.34), (0.03, 0.10), (0.008, 0.06), (0.0, 0.03),
+                                  (0.0, 0.0)]):
+        mem.on_odom(0.0, 0.0, 0.0, vx, wz, 10.05 + 0.05 * i)
+        assert not mem.spinning
+    assert len(mem.pts) == n and mem.spin_cleared == 0
+    mem.on_odom(0.0, 0.0, 0.0, 0.1, 0.9, 11.0)              # turns 9 x vx ...
+    mem.on_odom(0.0, 0.0, 0.0, 0.1, 0.9, 11.6)              # ... for 0.6 s: by hand
+    assert mem.spinning and len(mem.pts) == 0

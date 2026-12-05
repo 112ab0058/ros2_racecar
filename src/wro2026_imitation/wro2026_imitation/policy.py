@@ -563,13 +563,20 @@ class Driver:
         return self.needs_odom and (self.odom_time is None
                                     or t - self.odom_time > self.scan_timeout)
 
-    def on_scan(self, t, ranges, angle_min, angle_increment, remembered=None):
+    def on_scan(self, t, ranges, angle_min, angle_increment, remembered=None, side=None):
         """
         Use one scan: check it, check the car outline, then ask the policy.
 
-        remembered: optional bool per beam, True = filled in by scan_memory_node.
+        remembered: optional bool per beam, True = filled in by scan_memory_node. side:
+        optional bool per beam, True = filled with the camera's side points (only gaps;
+        they read the wall ~4 cm short): the stop leaves them out, the policy gets them
+        (with the mask, if it takes one: the corner rule keeps them out of its room checks
+        but sees the wall whole). Until 2026-12-05 those points were not stored at all.
         """
-        r = np.asarray(ranges, dtype=np.float32)
+        full = np.asarray(ranges, dtype=np.float32)
+        side = (None if side is None or len(side) != len(full)
+                else np.asarray(side, dtype=bool))
+        r = full if side is None else np.where(side, np.float32(np.inf), full)
         self.scan_time = t
         self.label, self.probs = STOP, None
         if (len(r) == 0 or abs(angle_min) > 1e-3
@@ -591,7 +598,7 @@ class Driver:
                 self.reason = NO_ODOM
                 return
             # the policy first: its own correction (corner: rewait) is part of the path
-            self._decide(r, angle_min, angle_increment)
+            self._decide(full, angle_min, angle_increment, side)
         if self.predictor is not None:
             gap = self.path_gap(r, angle_min, angle_increment)
         hit = np.nonzero(gap < np.where(mem, self.memory_margin, self.stop_margin))[0]
@@ -615,12 +622,14 @@ class Driver:
         if self._odom_stale(t):
             self.reason = NO_ODOM
             return
-        self._decide(r, angle_min, angle_increment)
+        self._decide(full, angle_min, angle_increment, side)
         self.reason = OK
 
-    def _decide(self, r, angle_min, angle_increment):
+    def _decide(self, r, angle_min, angle_increment, side=None):
         """Ask the policy; remember the command for path_gap."""
-        if getattr(self.decide, 'takes_ranges', False):
+        if getattr(self.decide, 'takes_side', False):
+            self.label, self.probs = self.decide(r, angle_min, angle_increment, side)
+        elif getattr(self.decide, 'takes_ranges', False):
             self.label, self.probs = self.decide(r, angle_min, angle_increment)
         else:
             x = scan_features(r, unseen=getattr(self.decide, 'unseen', False))

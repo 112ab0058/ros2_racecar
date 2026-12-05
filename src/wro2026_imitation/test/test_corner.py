@@ -72,13 +72,14 @@ def drive_laps(direction, laps=1, island=0.80, memory=True, seed=0, policy_direc
             if camera:
                 mem.add_camera(t, camera_view(field, car, rng=rng, max_range=cam_max), 0.0, INC)
             r = lidar(field, car, rng=rng, partial=partial)
-            remembered = None
+            remembered = side = None
             if memory:
                 r, remembered = mem.on_scan(t, r, 0.0, INC)
+                side = mem.filled_by_side_camera
             # as orin_auto.sh: stop_margin 0.02 for measured points, memory_margin 0 for
             # remembered ones (memory_marks): the camera reads 1.8 cm short, so a
             # remembered wall can sit 2-3 cm inside the real one
-            driver.on_scan(t, r, 0.0, INC, remembered)
+            driver.on_scan(t, r, 0.0, INC, remembered, side)
             vx, wz, decision, reason = driver.command(t)
             if decision == STOP:
                 return False, reason, abs(turned) / (2 * math.pi), clear, policy
@@ -672,6 +673,22 @@ def test_only_two_parallel_walls_tell_the_straights_direction():
         assert bool(policy.axis_seen) == seen
         if seen:
             assert policy._straight_axis() == pytest.approx(math.radians(30.0), abs=0.01)
+
+
+def test_the_room_checks_leave_the_cameras_side_points_out():
+    """_points (turn decision, too early, rewait): no side points; the walls keep them."""
+    policy = CornerPolicy('ccw')
+    policy.on_odom(0.0, 0.0, 0.0)
+    angles = (np.arange(480) * INC + math.pi) % (2.0 * math.pi) - math.pi
+    r = np.full(480, 0.4)
+    side = np.zeros(480, dtype=bool)
+    side[:240] = True
+    policy(r, 0.0, INC, side)
+    px, py = policy._points(r, angles)
+    assert np.isfinite(px[:480]).sum() == 240
+    policy(r, 0.0, INC)                                     # no mask: all count
+    px, py = policy._points(r, angles)
+    assert np.isfinite(px[:480]).sum() == 480
 
 
 def test_reset_counts_the_curvature_afresh():

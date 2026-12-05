@@ -197,6 +197,7 @@ class CornerPolicy:
     """See the module docstring. direction 'ccw' turns left, 'cw' right, 'auto' finds out."""
 
     takes_ranges = True
+    takes_side = True    # Driver passes the camera's side points mask (see __call__)
 
     def __init__(self, direction='ccw', corner_ahead=0.11, open_dist=0.5, min_open_beams=3,
                  turn_delay=0.0, turn_deg=90.0, settle_dist=0.3, lookahead=0.3,
@@ -297,6 +298,7 @@ class CornerPolicy:
         self.k_now = None            # curvature from the odometry's twist (1/m), if given
         self.last_label = STRAIGHT   # what the car is driving on (the last decision)
         self.sent = []               # (driven distance, label) of the recent decisions
+        self.side = None             # this scan's camera side points mask (__call__)
         # + = inner side is the left; 0 = auto, not decided yet
         self.sign = {'ccw': 1.0, 'cw': -1.0, 'auto': 0.0}[direction]
         self.confirm_scans = confirm_scans
@@ -864,7 +866,13 @@ class CornerPolicy:
                 '; island end from the beams past it' if self.island and self.island[4] else ''))
 
     def _points(self, r, angles):
-        """Return the scan's points and the kept island's (base_link frame, nan = none)."""
+        """
+        Return the scan's points and the kept island's (base_link frame, nan = none).
+
+        The room checks' points: the camera's side points (self.side) are left out.
+        """
+        if self.side is not None and len(self.side) == len(r):
+            r = np.where(self.side, np.inf, r)
         ok = np.isfinite(r)
         rr = np.where(ok, r, 0.0)
         px = np.where(ok, rr * np.cos(angles) + LASER_X, np.nan)
@@ -1046,8 +1054,18 @@ class CornerPolicy:
         if self.state == BLOCKED:
             self._enter(FOLLOW, note)
 
-    def __call__(self, ranges, angle_min, angle_increment):
-        """Decide from one (filled) scan; see the module docstring."""
+    def __call__(self, ranges, angle_min, angle_increment, side=None):
+        """
+        Decide from one (filled) scan; see the module docstring.
+
+        side: optional bool per beam, the beams filled with the camera's side points
+        (scan_memory SIDE_CAMERA; they read the wall ~4 cm short). The walls, their ends
+        and the corridor are found with them; the room checks (_points: the turn
+        decision, too early, rewait) leave them out. Without them the island beside the
+        car at the start broke off where the lidar is blind (12-05 field).
+        """
+        self.side = (None if side is None or len(side) != len(ranges)
+                     else np.asarray(side, dtype=bool))
         label = self._decide(ranges, angle_min, angle_increment)
         if label == STOP:                 # done: not a steering command to remember
             return label, None

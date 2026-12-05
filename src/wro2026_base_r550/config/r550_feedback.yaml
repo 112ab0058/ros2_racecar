@@ -44,3 +44,6 @@ r550_feedback:
     zupt_still_time: 1.0         # s
     zupt_time_constant: 5.0      # s
     zupt_max_rate: 0.01          # rad/s; larger = real rotation (car carried), ignored
+    # ... unless the lidar scene does not turn: then a steady reading is a wrong zero and
+    # is re-zeroed (2026-12-05 field: -0.086 rad/s from power-on; LOGBOOK 12-06). '' = off
+    zupt_scan_topic: /scan

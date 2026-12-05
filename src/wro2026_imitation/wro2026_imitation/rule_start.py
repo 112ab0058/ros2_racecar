@@ -29,6 +29,7 @@ class RuleStart:
     """Corner rule until the first corner is done, then the network."""
 
     takes_ranges = True
+    takes_side = True
 
     def __init__(self, rule, net):
         """rule: a CornerPolicy; net: decide(features) from policy.model_policy."""
@@ -78,12 +79,12 @@ class RuleStart:
         if not self.handed:
             self.rule.reset()
 
-    def __call__(self, ranges, angle_min, angle_increment):
-        """Decide from one filled scan: (label, probabilities or None)."""
+    def __call__(self, ranges, angle_min, angle_increment, side=None):
+        """Decide from one filled scan: (label, probabilities or None); side: see corner."""
         if self.handed:
             x = scan_features(ranges, unseen=self.unseen)
             return self.net(with_curvature(x, self.k_now) if self.curvature else x)
-        label, probs = self.rule(ranges, angle_min, angle_increment)
+        label, probs = self.rule(ranges, angle_min, angle_increment, side)
         if self.rule.state == SETTLE:
             self.settled = True
         if self.settled and self.rule.corners >= 1 and self.rule.state == FOLLOW:

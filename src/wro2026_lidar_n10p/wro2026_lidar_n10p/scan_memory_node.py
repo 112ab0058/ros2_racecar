@@ -2,8 +2,10 @@
 /scan + odometry -> /scan_filled: the lidar's near blind beams filled from memory.
 
 READ ONLY: subscribes and publishes topics, never touches hardware. See scan_memory.py
-for the rules. Measured beams have intensity 0.0, beams filled from lidar memory 1.0 and
-from camera memory 2.0, so a viewer or a policy can tell memory from measurement.
+for the rules. Measured beams have intensity 0.0, beams filled from lidar memory 1.0,
+from camera memory 2.0 and from the camera's side points 3.0 (beyond camera_bearing_deg:
+they keep the walls whole for the corner rule; bc_node leaves them out of the stop and the
+room checks), so a viewer or a policy can tell memory from measurement.
 
 Camera: camera/wall_scan (wro2026_camera_c70 wall_node) wall points go into the same
 memory, placed with the odometry pose at the frame's time stamp. Without the camera
@@ -39,8 +41,9 @@ PARAMETERS = [
     ('clear_margin', 0.05, 'm; a return this far behind a remembered point clears it'),
     ('camera_clear', 0.01, 'm; the camera seeing the floor this far beyond a remembered '
      'point clears it; < 0.0 (e.g. -1.0) = off'),
-    ('camera_bearing_deg', 25.0, 'deg; camera wall points only this close to straight ahead '
-     '(the sides read 4 cm short); < 0.0 (e.g. -1.0) = all'),
+    ('camera_bearing_deg', 25.0, 'deg; camera wall points beyond this from straight ahead '
+     '(the sides read 4 cm short) only fill gaps, marked intensity 3 so the stop and the '
+     'room checks leave them out; < 0.0 (e.g. -1.0) = all count'),
 ]
 
 
@@ -65,6 +68,7 @@ class ScanMemoryNode(Node):
         self.warned = False
         self.camera_frames = self.camera_dropped = 0
         self.cleared = 0                 # mem.camera_cleared at the last report
+        self.spun = 0                    # mem.spin_cleared at the last report
         self.create_timer(10.0, self._report)
         self.get_logger().info('%s + %s + %s -> %s (READ ONLY)' % (
             self.p['scan_in'], self.p['camera_topic'] or '(no camera)', self.p['odom_topic'],
@@ -74,8 +78,9 @@ class ScanMemoryNode(Node):
         q = msg.pose.pose.orientation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
-        self.mem.on_odom(x, y, yaw)
-        self.history.add(_seconds(msg.header.stamp), x, y, yaw)
+        t = _seconds(msg.header.stamp)
+        self.mem.on_odom(x, y, yaw, msg.twist.twist.linear.x, msg.twist.twist.angular.z, t)
+        self.history.add(t, x, y, yaw)
 
     def _camera(self, msg):
         pose = self.history.at(_seconds(msg.header.stamp), self.p['camera_max_gap'])
@@ -94,6 +99,13 @@ class ScanMemoryNode(Node):
                                                       self.mem.camera_cleared - self.cleared))
             self.cleared = self.mem.camera_cleared
         self.camera_frames = self.camera_dropped = 0
+        if self.mem.spin_cleared > self.spun or self.mem.spinning:
+            self.get_logger().warn(
+                'odometry turned more than the wheels can (heading not to be trusted: gyro '
+                'zero? turned by hand?): memory dropped (%d points in the last 10 s)%s'
+                % (self.mem.spin_cleared - self.spun,
+                   ', still turning: nothing stored' if self.mem.spinning else ''))
+            self.spun = self.mem.spin_cleared
 
     def _scan(self, msg):
         if self.mem.pose is None and not self.warned:
@@ -108,8 +120,9 @@ class ScanMemoryNode(Node):
         out.angle_increment, out.time_increment = msg.angle_increment, msg.time_increment
         out.scan_time, out.range_min, out.range_max = msg.scan_time, msg.range_min, msg.range_max
         out.ranges = [float(r) for r in ranges]
-        cam = self.mem.filled_by_camera
-        out.intensities = [(2.0 if c else 1.0) if m else 0.0 for m, c in zip(mask, cam)]
+        cam, side = self.mem.filled_by_camera, self.mem.filled_by_side_camera
+        out.intensities = [(3.0 if sd else 2.0 if c else 1.0) if m else 0.0
+                           for m, c, sd in zip(mask, cam, side)]
         self.pub.publish(out)
 
 

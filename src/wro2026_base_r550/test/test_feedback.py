@@ -128,7 +128,10 @@ def test_read_only_modules_never_send(name):
             # the only write() allowed is listen's --raw-out file, never the serial port
             if node.func.attr == 'write':
                 assert name == 'listen.py' and ast.unparse(node.func.value) == 'raw_file'
-            assert node.func.attr != 'create_subscription'  # no /cmd_vel or anything else
+            if node.func.attr == 'create_subscription':
+                # only the lidar scan that tells a wrong gyro zero from a turn (zupt.py,
+                # 2026-12-06); never /cmd_vel or any command
+                assert name == 'feedback_node.py' and ast.unparse(node.args[0]) == 'LaserScan'
         if isinstance(node, (ast.Name, ast.alias)):
             ident = node.id if isinstance(node, ast.Name) else node.name
             assert ident not in ('encode_twist_command', 'encode_ackermann_command',
