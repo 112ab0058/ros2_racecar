@@ -24,8 +24,10 @@ start is left to the rule instead (bc_node rule_start, option D).
 
 Curvature (--curvature, 2026-12-04): the car's curvature at each scan (dataset
 'curvature', bc_extract) as one more input (features.with_curvature); 'auto' (default)
-uses it when every dataset has it. Without it the 2-D sim network could not follow the
-corner rule of 2026-12-04 clockwise (0 of 24) and left full locks mid-turn (features.py).
+uses it when any dataset has it and leaves out those without (runs without odometry,
+listed as a WARNING); until 2026-12-06 one such run turned it off for all (code review).
+Without it the 2-D sim network could not follow the corner rule of 2026-12-04 clockwise
+(0 of 24) and left full locks mid-turn (features.py).
 """
 import argparse
 import os
@@ -91,14 +93,14 @@ def picked(d, source):
     return src == (HAND if source == 'hand' else RULE)
 
 
-def without_curvature(paths, source='all'):
-    """Return the datasets with samples of the source but no curvature (before 12-04)."""
-    out = []
+def curvature_split(paths, source='all'):
+    """Return (with, without): the datasets with samples of the source, by curvature."""
+    have, lack = [], []
     for path in paths:
         with np.load(path) as d:
-            if 'curvature' not in d.files and picked(d, source).any():
-                out.append(path)
-    return out
+            if picked(d, source).any():
+                (have if 'curvature' in d.files else lack).append(path)
+    return have, lack
 
 
 def load(paths, source='all', dropout=0.0, seed=0, where='all', curvature=False):
@@ -226,20 +228,25 @@ def main(argv=None):
                          'turns = left / straight / right only, all')
     ap.add_argument('--curvature', choices=('auto', 'on', 'off'), default='auto',
                     help="the car's curvature as one more input (2026-12-04); auto = when "
-                         'every dataset has it')
+                         'any dataset has it, leaving out those without')
     args = ap.parse_args(argv)
 
-    missing = without_curvature(args.datasets, args.source)
-    if missing and args.curvature != 'off':
+    datasets = list(args.datasets)
+    have, missing = curvature_split(datasets, args.source)
+    curvature = args.curvature == 'on' or (args.curvature == 'auto' and bool(have))
+    if missing and curvature:
         print('%s: %d of %d datasets have no curvature (bc_extract them again; runs without '
-              '/odometry/filtered cannot have it): %s%s'
+              '/odometry/filtered cannot have it)%s: %s%s'
               % ('ERROR' if args.curvature == 'on' else 'WARNING', len(missing),
-                 len(args.datasets), ', '.join(missing[:5]), ' ...' if len(missing) > 5 else ''))
+                 len(have) + len(missing), '' if args.curvature == 'on' else '; left out',
+                 ', '.join(missing[:5]), ' ...' if len(missing) > 5 else ''))
         if args.curvature == 'on':
             return 1
-    curvature = not missing and args.curvature != 'off'
+        datasets = [p for p in datasets if p not in missing]
+    elif missing and args.curvature == 'auto':
+        print('WARNING: no dataset has the curvature: the network gets no curvature input')
     print('curvature input: %s' % ('yes' if curvature else 'no'))
-    loaded = load(args.datasets, args.source, args.memory_dropout, args.seed,
+    loaded = load(datasets, args.source, args.memory_dropout, args.seed,
                   args.memory_dropout_where, curvature)
     if loaded is None:
         print('no samples of source %s in these datasets' % args.source)
@@ -298,7 +305,7 @@ def main(argv=None):
                val_balanced=float(balanced_accuracy(table)),
                trained=time.strftime('%Y-%m-%d %H:%M'),
                datasets=[os.path.basename(os.path.dirname(os.path.abspath(p)))
-                         for p in args.datasets])
+                         for p in datasets])
     print('saved %s' % args.output)
     return 0
 

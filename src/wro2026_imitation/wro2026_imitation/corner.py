@@ -102,12 +102,13 @@ import numpy as np
 
 from .features import FULL_LEFT, FULL_RIGHT, LEFT, RIGHT, STRAIGHT
 from .turn_predict import (FRONT, FULL_LOCK_LEFT, FULL_LOCK_RIGHT, LASER_X, LONG_AGO,
-                           queued_of, remember, STEER_CMD, STEER_CMD_1125, STEER_CURV,
-                           STEER_CURV_1125, TurnPredictor)
+                           queued_of, remember, sent_keep, STEER_CMD, STEER_CMD_1125,
+                           STEER_CURV, STEER_CURV_1125, TurnPredictor)
 
 STOP = -1        # = policy.STOP (policy imports this module, so it cannot come from there)
 FOLLOW, DELAY, TURN, SETTLE, DONE = 'follow', 'delay', 'turn', 'settle', 'done'
 AXIS_SCANS = 10      # scans whose walls give a straight's heading (median; ~1 s, ~10 cm)
+START_MOVED = 0.01   # m driven before the start pose and the heading turned count (on_odom)
 BLOCKED = 'blocked'
 REWAIT, HOLD = 'rewait', 'hold'
 
@@ -281,7 +282,7 @@ class CornerPolicy:
         # backstop.
         self.max_lock_end = 0.30
         self.finish_heading = math.radians(45.0)
-        self.start = None            # (x, y, yaw) of the first odometry: where the run began
+        self.start = None            # (x, y, yaw) where the car first moved: where the run began
         self.driven = dict(DRIVEN if driven is None else driven)
         # the measured steering; also with timing 'ahead' it tells when a turn ends
         self.steering = TurnPredictor(self.driven[FULL_LEFT], self.driven[FULL_RIGHT],
@@ -354,12 +355,19 @@ class CornerPolicy:
 
         Newest base_link pose in the odom frame (heading from the gyro); vx (m/s) and wz
         (rad/s): the odometry's twist, if there is one (the EKF's: gyro yaw rate).
+
+        Until the car has moved START_MOVED m the start is where it stands now and nothing
+        counts as turned: a car that cannot turn standing only turns its heading with a
+        wrong gyro zero, which the base re-zeroes within seconds of power-on (12-05 field:
+        -0.086 rad/s, 187 deg in 38 s standing; laps and the finish heading were off by
+        that much, LOGBOOK 12-06).
         """
         if self.pose is not None:
             self.odo += math.hypot(x - self.pose[0], y - self.pose[1])
             self.turned += _wrap(yaw - self.pose[2])
-        if self.start is None:
+        if self.start is None or self.odo < START_MOVED:
             self.start = (x, y, yaw)
+            self.turned = 0.0
         self.pose = (x, y, yaw)
         self.k_now = wz / vx if vx is not None and wz is not None and vx > 0.05 else None
         if self.trail and self.odo - self.trail[-1][0] < 1e-3:
@@ -732,6 +740,12 @@ class CornerPolicy:
             cmds = queued + [(0.0, self.driven[lab]), (-hold, ks)]
             dx, dy, dyaw = p.drive_on(self.curvature(), self.driven[self.last_label], cmds,
                                       length=length)[-1]
+            # the aim point: the lidar's offset now, moved as base_link (rear axle) moves.
+            # Code review: the frames differ (2-6 mm). 2026-12-06 2-D sim, 6 fields x 24
+            # starts: the lidar moved too / the rear axle throughout drove 143 / 144 of 144
+            # at 0.10 m/s (this: 144, the most room) and 121 / 120 of 144 at 0.30 m/s
+            # (this: 112). The field drives 0.10 m/s: kept; above 0.2 m/s take the rear
+            # axle and test again (LOGBOOK 12-06).
             lateral = dx * math.sin(heading) + dy * math.cos(heading)    # + = to the left
             aim = self._aim(offset - lateral, heading + dyaw, want)
             if lab == STRAIGHT and abs(aim) <= self.deadband:
@@ -1070,7 +1084,7 @@ class CornerPolicy:
         if label == STOP:                 # done: not a steering command to remember
             return label, None
         self.last_label = label
-        remember(self.sent, self.odo, label)
+        remember(self.sent, self.odo, label, sent_keep(self.steering.speed, self.steering.dead))
         return label, None
 
     def laps_done(self, end=None):

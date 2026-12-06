@@ -303,6 +303,18 @@ def test_recording_stores_the_curvature_from_the_odometry(tmp_path, monkeypatch)
     with np.load(tmp_path / 'dataset.npz') as d:
         k = d['curvature']
         assert len(k) == n and k[0] == 0.0 and k[-1] == pytest.approx(2.0)
+        assert 'no_odometry' not in d.files
+
+
+def test_a_recording_without_odometry_is_marked(tmp_path, monkeypatch):
+    """No curvature can be made: marked, so orin_train.sh does not extract it every time."""
+    t = np.arange(0.0, 4.0, 0.1)
+    ranges = [np.float32(2.0 - 0.01 * k) * np.ones(BEAMS, np.float32) for k in range(len(t))]
+    monkeypatch.setattr(extract, 'read_bag', lambda uri, topic: bag(
+        t, ranges, t - 0.01, np.full(len(t), 0.1), np.zeros(len(t))))
+    extract.extract(str(tmp_path))
+    with np.load(tmp_path / 'dataset.npz') as d:
+        assert 'curvature' not in d.files and bool(d['no_odometry'])
 
 
 def test_a_scan_is_labelled_with_bc_nodes_decision_on_it():
@@ -452,6 +464,23 @@ def test_train_learns_from_the_curvature_what_the_scan_cannot_tell(tmp_path, cap
     assert 'curvature input: yes' in capsys.readouterr().out
     assert main([data, '-o', out, '--epochs', '5', '--curvature', 'off']) == 0
     assert MLP.load(out)[0].w[0].shape[0] == N_INPUTS
+    # a run without odometry (no curvature): auto leaves it out, the network keeps the
+    # input (until 2026-12-06 one such run turned it off for all); 'on' refuses
+    old = tmp_path / 'old'
+    old.mkdir()
+    np.savez(old / 'dataset.npz', ranges=ranges[:200], label=label[:200],
+             t=np.arange(200) * 0.1, source=np.zeros(200, np.int8), speed=0.1,
+             turn_radius=0.5, full_turn_radius=0.35, scan_topic='/scan_filled',
+             filled=np.zeros((200, BEAMS), dtype=bool), no_odometry=True)
+    capsys.readouterr()
+    assert main([data, str(old / 'dataset.npz'), '-o', out, '--epochs', '5']) == 0
+    model, meta = MLP.load(out)
+    assert model.w[0].shape[0] == N_INPUTS_K and meta['datasets'] == [tmp_path.name]
+    text = capsys.readouterr().out
+    assert 'left out' in text and 'curvature input: yes' in text
+    assert main([data, str(old / 'dataset.npz'), '-o', out, '--curvature', 'on']) == 1
+    assert main([str(old / 'dataset.npz'), '-o', out, '--epochs', '5']) == 0
+    assert MLP.load(out)[0].w[0].shape[0] == N_INPUTS          # none has it: no input
 
 
 def test_training_leaves_out_the_networks_own_driving(tmp_path):

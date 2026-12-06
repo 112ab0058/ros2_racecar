@@ -29,6 +29,10 @@ Driver puts safety rules before every policy (first one that fires wins):
   no_scan    no scan yet, or the newest is older than scan_timeout -> stop
   bad_scan   the scan does not start at 0 deg and cover 360 deg   -> stop
   no_odom    a policy that needs odometry has none newer than scan_timeout -> stop
+  bad_heading  the odometry turns more than the wheels can (|wz| > SPIN_CURV |vx| +
+             SPIN_WZ for SPIN_TIME: a wrong gyro zero, or the car turned by hand) -> stop
+             until it ends. 12-05 field: a -0.086 rad/s gyro zero turned the standing
+             car's heading 187 deg; the base now re-zeroes it within seconds (LOGBOOK 12-06).
 base_node's CommandGate still applies afterwards (0.3 s timeout, speed limits).
 """
 import math
@@ -36,10 +40,10 @@ import math
 import numpy as np
 
 from .corner import DRIVEN, FULL_LEFT, FULL_RIGHT
-from .features import (BIN_DEG, curvature_of, HALF_FOV_DEG, LABELS, LABELS_3, LEFT, MAX_RANGE,
-                       MIN_SPEED_K, N_BINS, N_INPUTS, N_INPUTS_K, RIGHT, scan_features,
-                       STRAIGHT, with_curvature)
-from .turn_predict import LASER_X, LONG_AGO, queued_of, remember, TurnPredictor
+from .features import (BIN_DEG, curvature_of, HALF_FOV_DEG, K_SCALE, LABELS, LABELS_3, LEFT,
+                       MAX_RANGE, MIN_SPEED_K, N_BINS, N_INPUTS, N_INPUTS_K, RIGHT,
+                       scan_features, STRAIGHT, with_curvature)
+from .turn_predict import LASER_X, LONG_AGO, queued_of, remember, sent_keep, TurnPredictor
 
 # Car outline seen from the lidar (m). R550_HARDWARE.md: rear axle to the front 0.24 m,
 # to the back 0.031 m, width 0.18 m; urdf: lidar 0.13 m in front of the rear axle.
@@ -53,6 +57,13 @@ TOO_CLOSE = 'too_close'
 NO_SCAN = 'no_scan'
 BAD_SCAN = 'bad_scan'
 NO_ODOM = 'no_odom'
+BAD_HEADING = 'bad_heading'
+# bad_heading: an Ackermann car turns at most |vx| / (tightest radius: full lock right
+# 0.29 m = 3.4 1/m); more, for SPIN_TIME, is a heading not to be trusted. The same numbers
+# as wro2026_lidar_n10p scan_memory (which drops its memory then).
+SPIN_CURV = 4.0     # 1/m
+SPIN_WZ = 0.02      # rad/s
+SPIN_TIME = 0.5     # s
 
 
 def outline_gap(ranges, angle_min, angle_increment):
@@ -213,7 +224,9 @@ class BodyCheck:
 
 
 REASON_TEXT = {'no_scan': '沒有光達資料，停', 'bad_scan': '光達資料格式不對，停',
-               'no_odom': '沒有里程計（EKF），停'}
+               'no_odom': '沒有里程計（EKF），停',
+               'bad_heading': '航向異常：輪子沒轉、航向卻在轉（陀螺儀零點？車被轉動？），停。'
+                              '車子靜置幾秒會自動歸零；一直不好就重開電源'}
 CORNER_TEXT = {'follow': '保持中線', 'delay': '等著打滿', 'turn': '打滿轉彎',
                'settle': '轉完回正', 'done': '跑完了，停在起點',
                'blocked': '這個位置過不了彎，停：用按鍵倒車或把車放回走道中間',
@@ -235,7 +248,8 @@ def stop_kind(reason, policy_state=None):
     Why the program keeps the car standing, as one short code ('' while it drives).
 
     For the phone page (bc/stop, 2026-11-27, FIELD_REVIEW A7): too_close / no_scan /
-    bad_scan / no_odom (the driver), blocked / hold / done (the corner policy).
+    bad_scan / no_odom / bad_heading (the driver), blocked / hold / done (the corner
+    policy).
     """
     if reason != OK:
         return reason
@@ -332,9 +346,13 @@ def check_model(model, meta):
     Raise ValueError if the network was trained on other inputs than features.py makes.
 
     Labels: the 5 of features.LABELS (with full lock, 2026-11-25) or the first 3 (older
-    models, never full lock); the numbers are the same, so both drive the same way.
+    models, never full lock); the numbers are the same, so both drive the same way. A
+    network with the curvature input was trained with curvature / k_scale: it must be
+    features.K_SCALE (until 2026-12-06 not checked; code review).
     """
     expected = {'half_fov_deg': HALF_FOV_DEG, 'bin_deg': BIN_DEG, 'max_range': MAX_RANGE}
+    if model.w[0].shape[0] == N_INPUTS_K:
+        expected['k_scale'] = K_SCALE
     wrong = [k for k, v in expected.items() if meta.get(k) != v]
     labels = meta.get('labels')
     if labels not in (list(LABELS), list(LABELS_3)):
@@ -438,6 +456,8 @@ class Driver:
         self.k_now = 0.0            # curvature the car drives (1/m, odometry twist)
         self.sent = []              # (driven distance, label) of the recent commands
         self.predicted = False      # close_point came from the path ahead
+        self.spin_since = None      # time the odometry began to turn more than the wheels can
+        self.heading_bad = False    # ... for SPIN_TIME: stop (BAD_HEADING)
 
     def on_odom(self, t, x, y, yaw, vx=None, wz=None):
         """
@@ -452,6 +472,7 @@ class Driver:
                 v for v in (vx, wz) if v is not None)):
             return
         self.odom_time = t
+        self._check_heading(t, vx, wz)
         if self.xy is not None:
             self.odo += math.hypot(x - self.xy[0], y - self.xy[1])
         self.xy = (x, y)
@@ -460,6 +481,16 @@ class Driver:
         self._learn_trim(t, vx, wz)
         if hasattr(self.decide, 'on_odom'):
             self.decide.on_odom(x, y, yaw, vx, wz)
+
+    def _check_heading(self, t, vx, wz):
+        """Set heading_bad: the odometry turned more than the wheels can for SPIN_TIME."""
+        if vx is None or wz is None or abs(wz) <= SPIN_CURV * abs(vx) + SPIN_WZ:
+            self.spin_since = None
+            self.heading_bad = False
+            return
+        if self.spin_since is None:
+            self.spin_since = t
+        self.heading_bad = t - self.spin_since >= SPIN_TIME
 
     def _centre_while_stopped(self, t, vx):
         """
@@ -556,7 +587,7 @@ class Driver:
 
     def _sent(self, label):
         """Remember the command for path_gap: those still on their way and the one before."""
-        remember(self.sent, self.odo, label)
+        remember(self.sent, self.odo, label, sent_keep(self.speed, self.steer_dead))
 
     def _odom_stale(self, t):
         """Return True if odometry is needed and none came within scan_timeout (NO_ODOM)."""
@@ -593,6 +624,12 @@ class Driver:
         # a point inside the car itself: a cable or part in the lidar's plane, or the
         # memory of one (11-28: 重置 refused, "右後 車身內（記憶的點）")
         self.inside_car = self.nearest if self.nearest and self.nearest[1] < 0.0 else None
+        if self.heading_bad and not self.latched:
+            # the heading cannot be trusted: no decision, no path (bad_heading)
+            self.label, self.probs = STOP, None
+            self._sent(STOP)
+            self.reason = BAD_HEADING
+            return
         if self.predictor is not None and not self.latched:
             if self._odom_stale(t):
                 self.reason = NO_ODOM
@@ -668,6 +705,8 @@ class Driver:
         """Return (vx, wz, decision, reason) to publish now; decision STOP means 0, 0."""
         if self.latched:
             reason = TOO_CLOSE
+        elif self.heading_bad:
+            reason = BAD_HEADING
         elif self.scan_time is None or t - self.scan_time > self.scan_timeout:
             reason = NO_SCAN
         elif self._odom_stale(t):

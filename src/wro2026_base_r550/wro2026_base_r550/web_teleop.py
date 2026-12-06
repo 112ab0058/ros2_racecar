@@ -148,7 +148,10 @@ class WebTeleop:
         direction, steer, full = ACTIONS[action]
         vx = self.speed if direction > 0 else -min(self.back_speed, self.speed)
         if full:                                         # full lock: each side's least
-            radius = FULL_LEFT_RADIUS if steer * direction > 0 else FULL_RIGHT_RADIUS
+            # the side the wheels steer: the firmware takes Vx * Vz > 0 as left, also when
+            # reversing (until 2026-12-06 steer * direction chose the other side backwards;
+            # no reverse full-lock key yet, code review)
+            radius = FULL_LEFT_RADIUS if steer > 0 else FULL_RIGHT_RADIUS
         else:
             radius = self.turn_radius
         return vx, steer * vx / radius

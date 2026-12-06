@@ -221,8 +221,11 @@ def extract(folder, scan_topic='auto', drop_before_stop=DROP_BEFORE_STOP):
         extra['curvature'] = curvature_at(scan_t, bag['odom_t'], bag['odom_vx'],
                                           bag['odom_wz'])[keep].astype(np.float32)
     else:
-        print('%s: no /odometry/filtered: no curvature (the network then cannot have the '
-              'curvature input)' % folder)
+        # marked, so orin_train.sh does not extract it again every time (until 2026-12-06
+        # it did: no 'curvature' looked like a dataset from before 2026-12-04; code review)
+        extra['no_odometry'] = np.bool_(True)
+        print('%s: no /odometry/filtered: no curvature (bc_train auto leaves this run out '
+              'when others have it)' % folder)
     np.savez(os.path.join(folder, 'dataset.npz'), ranges=np.stack(ranges)[keep],
              filled=filled[keep], label=labels[keep], t=scan_t[keep],
              source=src[keep], speed=speed,

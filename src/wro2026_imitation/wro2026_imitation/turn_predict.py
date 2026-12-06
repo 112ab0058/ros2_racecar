@@ -72,7 +72,7 @@ STEER_CURV_1125 = (-3.43, -2.68, 0.13, 2.02, 2.48)
 LONG_AGO = 1e9      # m driven since a command was sent: it acts already
 MAX_PATH = 6.0      # m: a path is cut here if done never comes (a turn + unwind is < 1 m)
 SENT_KEEP = 0.1     # m: sent commands older than this act already, only the newest of them
-#                     is kept (>= dead x speed: 2.7 cm at 0.1 m/s; enough up to 0.37 m/s)
+#                     is kept; at least twice dead x speed (sent_keep): 0.1 m up to 0.18 m/s
 
 
 def queued_of(sent, odo, driven, skip=()):
@@ -86,16 +86,26 @@ def queued_of(sent, odo, driven, skip=()):
     return [(odo - o, driven[lab]) for o, lab in sent if lab not in skip]
 
 
-def remember(sent, odo, label):
+def sent_keep(speed, dead):
+    """
+    Return how far back (m) sent commands may still be on their way to the steering.
+
+    A command acts dead s later: twice the distance driven in that time, at least
+    SENT_KEEP. Until 2026-12-06 always SENT_KEEP, too short above 0.37 m/s (code review).
+    """
+    return max(SENT_KEEP, 2.0 * abs(speed) * dead)
+
+
+def remember(sent, odo, label, keep=SENT_KEEP):
     """
     Add label to sent (in place) if it is a new command; drop what acts already.
 
-    Kept: the commands still on their way to the steering (sent within SENT_KEEP m) and
-    the one before them, which the steering is still turning to.
+    Kept: the commands still on their way to the steering (sent within keep m, see
+    sent_keep) and the one before them, which the steering is still turning to.
     """
     if not sent or sent[-1][1] != label:
         sent.append((odo, label))
-    while len(sent) > 1 and odo - sent[1][0] > SENT_KEEP:
+    while len(sent) > 1 and odo - sent[1][0] > keep:
         sent.pop(0)
 
 

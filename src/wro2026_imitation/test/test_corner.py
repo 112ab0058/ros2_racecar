@@ -437,6 +437,22 @@ def test_reset_starts_again_in_follow_and_keeps_direction_and_corners():
     assert p.events[-1] == (0.5, 'reset') and p.armed_odo is None and p.sent == []
 
 
+def test_the_heading_turned_standing_is_not_part_of_the_run():
+    """
+    12-05 field: a wrong gyro zero turned the standing car's heading before it drove.
+
+    Until the car has moved 1 cm the start is where it stands now and nothing counts as
+    turned (laps, finish heading); from then on every turn counts.
+    """
+    p = CornerPolicy('ccw', stop_after_laps=3)
+    for i in range(40):                              # standing, the heading turns 0.086 rad/s
+        p.on_odom(0.0, 0.0, -0.0086 * i)
+    assert p.turned == 0.0 and p.start == (0.0, 0.0, pytest.approx(-0.0086 * 39))
+    p.on_odom(0.02, 0.0, -0.0086 * 39)
+    p.on_odom(0.04, 0.0, -0.0086 * 39 + 0.1)
+    assert p.turned == pytest.approx(0.1) and p.start[2] == pytest.approx(-0.0086 * 39)
+
+
 @pytest.mark.parametrize('direction', ['ccw', 'cw'])
 def test_stops_at_the_start_after_the_set_laps(direction):
     """

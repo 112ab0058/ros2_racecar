@@ -222,6 +222,7 @@ const SECTORS = ['full_right', 'right', 'straight', 'left', 'full_left', 'back_l
 const STOPS = {too_close: '鎖住：照現在的轉法會碰到', blocked: '停住：這個位置過不了彎',
   hold: '停住：這個彎剩下的部分過不去', no_scan: '停住：沒有光達資料',
   bad_scan: '停住：光達資料格式不對', no_odom: '停住：沒有里程計（EKF）',
+  bad_heading: '停住：航向異常（陀螺儀零點？靜置幾秒）',
   done: '跑完了：停在起點'};
 const hist = [];
 let timer = null, action = null, pointer = null, heldBtn = null, mode = 'keys', rtt = null;

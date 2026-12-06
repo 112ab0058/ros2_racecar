@@ -8,7 +8,8 @@ import pytest
 from wro2026_imitation.features import (FULL_LEFT, K_SCALE, LABELS, LEFT, mirror, N_BINS,
                                         N_INPUTS, N_INPUTS_K, RIGHT, scan_features, STRAIGHT)
 from wro2026_imitation.model import MLP
-from wro2026_imitation.policy import (BAD_SCAN, BodyCheck, center_rule, check_model, Driver,
+from wro2026_imitation.policy import (BAD_HEADING, BAD_SCAN, BodyCheck, center_rule,
+                                      check_model, Driver,
                                       inside_outline, model_policy, NO_ODOM, NO_SCAN, OK,
                                       side_word, STANDING_STATES, state_text, STOP, stop_kind,
                                       TOO_CLOSE)
@@ -360,6 +361,44 @@ def test_the_stop_leaves_the_cameras_side_points_out_but_the_policy_gets_them():
     assert d.command(0.15)[3] == TOO_CLOSE
 
 
+def test_a_heading_turning_on_the_spot_stops_the_car_until_it_ends():
+    """
+    12-05 field: a -0.086 rad/s gyro zero turned the standing car's heading 187 deg.
+
+    An Ackermann car cannot turn standing: after SPIN_TIME (0.5 s) the car stays put
+    (bad_heading, with a phone text) and drives again once the base re-zeroed the gyro.
+    """
+    d = Driver(always(STRAIGHT), 0.1, 0.5, predict=True)
+    r = corridor(0.2, 0.2)
+    d.on_odom(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    d.on_scan(0.0, r, 0.0, INC)
+    assert d.command(0.05)[3] == OK
+    yaw = 0.0
+    for i in range(1, 8):                                    # 0.1 s steps standing
+        yaw -= 0.0086
+        d.on_odom(0.1 * i, 0.0, 0.0, yaw, 0.0, -0.086)
+        d.on_scan(0.1 * i, r, 0.0, INC)
+    assert d.command(0.75) == (0.0, 0.0, STOP, BAD_HEADING)
+    assert '航向異常' in state_text(BAD_HEADING, d) and stop_kind(BAD_HEADING) == BAD_HEADING
+    d.on_odom(0.8, 0.0, 0.0, yaw, 0.0, 0.0)                 # re-zeroed
+    d.on_scan(0.8, r, 0.0, INC)
+    assert d.command(0.85)[3] == OK
+
+
+def test_a_tight_turn_slowing_down_is_not_a_bad_heading():
+    """Full lock right turns 3.4 x vx; slowing down, wheels and gyro differ a moment."""
+    d = Driver(always(STRAIGHT), 0.1, 0.5)
+    for i, (vx, wz) in enumerate([(0.1, 0.34), (0.03, 0.10), (0.008, 0.06), (0.0, 0.03),
+                                  (0.0, 0.0)]):
+        d.on_odom(0.05 * i, 0.0, 0.0, 0.0, vx, wz)
+        assert not d.heading_bad
+    d.on_odom(1.0, 0.0, 0.0, 0.0, 0.0, 0.3)                 # turned by hand ...
+    d.on_odom(1.3, 0.0, 0.0, 0.0, 0.0, 0.3)
+    assert not d.heading_bad                                 # ... not yet SPIN_TIME
+    d.on_odom(1.6, 0.0, 0.0, 0.0, 0.0, 0.3)
+    assert d.heading_bad
+
+
 def test_odometry_that_is_not_finite_is_ignored():
     """A NaN yaw rate made the trim NaN (sent as full left lock) and hid every wall."""
     d = trimmed()
@@ -396,8 +435,13 @@ def test_a_curvature_network_gets_the_cars_curvature():
     m = model_policy(MLP(N_INPUTS_K, n_out=5, seed=1))
     assert m.curvature and m.unseen
     assert not model_policy(MLP(N_INPUTS, n_out=5, seed=1)).curvature
-    meta = {'half_fov_deg': 110.0, 'bin_deg': 5.0, 'max_range': 3.0, 'labels': list(LABELS)}
+    meta = {'half_fov_deg': 110.0, 'bin_deg': 5.0, 'max_range': 3.0, 'labels': list(LABELS),
+            'k_scale': K_SCALE}
     check_model(MLP(N_INPUTS_K, n_out=5), meta)
+    for k_scale in (None, 2.0):          # trained with another curvature scale, or unknown
+        with pytest.raises(ValueError, match='k_scale'):
+            check_model(MLP(N_INPUTS_K, n_out=5), dict(meta, k_scale=k_scale))
+    check_model(MLP(N_INPUTS, n_out=5), dict(meta, k_scale=None))   # no curvature input
 
 
 def test_check_model_takes_full_lock_models_and_old_ones():
@@ -583,7 +627,8 @@ def test_predicted_stop_while_the_policy_holds_the_car():
 @pytest.mark.parametrize('reason, state, kind', [
     (OK, 'follow', ''), (OK, 'turn', ''), (OK, 'rewait', ''), (OK, None, ''),
     (OK, 'blocked', 'blocked'), (OK, 'hold', 'hold'), (OK, 'done', 'done'),
-    (TOO_CLOSE, 'turn', TOO_CLOSE), (NO_SCAN, None, NO_SCAN), (NO_ODOM, 'follow', NO_ODOM)])
+    (TOO_CLOSE, 'turn', TOO_CLOSE), (NO_SCAN, None, NO_SCAN), (NO_ODOM, 'follow', NO_ODOM),
+    (BAD_HEADING, 'follow', BAD_HEADING)])
 def test_stop_kind(reason, state, kind):
     assert stop_kind(reason, state) == kind
 
@@ -596,7 +641,7 @@ def test_phone_page_names_every_stop_kind():
         pytest.skip('wro2026_base_r550 source not next to this package')
     stops = re.search(r'const STOPS = \{(.*?)\};', open(page, encoding='utf-8').read(), re.S)
     names = set(re.findall(r'(\w+): ', stops.group(1)))
-    assert names == {TOO_CLOSE, NO_SCAN, BAD_SCAN, NO_ODOM} | set(STANDING_STATES)
+    assert names == {TOO_CLOSE, NO_SCAN, BAD_SCAN, NO_ODOM, BAD_HEADING} | set(STANDING_STATES)
 
 
 CABLE = int(round(221.25 / 0.75))       # the 11-28 beam: a cable at the back right, 0.11 m

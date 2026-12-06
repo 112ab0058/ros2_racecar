@@ -27,6 +27,20 @@ def test_actions(action, expected):
     assert wz == 0.0 or abs(vx) > 0.0
 
 
+def test_reverse_full_lock_uses_the_side_the_wheels_steer(monkeypatch):
+    """Firmware: Vx * Vz > 0 is a left turn (wheels left), also reversing."""
+    from wro2026_base_r550 import web_teleop
+    monkeypatch.setitem(web_teleop.ACTIONS, 'back_full_left', (-1, 1, True))
+    monkeypatch.setitem(web_teleop.ACTIONS, 'back_full_right', (-1, -1, True))
+    t = WebTeleop(speed=0.1)
+    t.press(1.0, 'back_full_left')
+    vx, wz = t.command(1.1)
+    assert vx < 0 and vx * wz > 0 and abs(vx / wz) == pytest.approx(0.315)
+    t.press(2.0, 'back_full_right')
+    vx, wz = t.command(2.1)
+    assert vx < 0 and vx * wz < 0 and abs(vx / wz) == pytest.approx(0.35)
+
+
 def test_speed_buttons_stay_within_limits():
     t = WebTeleop(speed=0.1, max_speed=0.15)
     assert t.change_speed(1) == pytest.approx(0.15)
