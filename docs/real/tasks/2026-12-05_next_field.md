@@ -24,6 +24,7 @@
 1. 電池充滿（12.6 V）、手機充電。
 2. **線材 12-02 之後有沒有動過？** 動過就重量光達遮罩：車子靜止、啟動頁沒在跑東西，ssh 跑 `python3 ~/racecar_ws/tools/lidar_snap.py mask 30`，跑完跟我說，我算遮罩、在家部署。
 3. 帶：紙膠帶、筆、手機架（錄影）、**捲尺**（第二節第 3 項要用）。
+4. **電腦的 NetBird**（12-07：電腦端壞了一天多，只剩家裡的區網連得到車）：PowerShell 跑 `netbird status`，`Peers count` 要有 1 台以上、`ping 100.73.223.57` 要通。`Signal` 顯示「previous version of the driver is still in memory」或 `Peers count: 0/0` → 重開電腦。
 
 ## 二、到場地先做（約 20 分鐘）
 
