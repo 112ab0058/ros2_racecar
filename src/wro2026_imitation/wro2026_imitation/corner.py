@@ -865,6 +865,12 @@ class CornerPolicy:
                                                       sweep=self._planned_lock(),
                                                       corner=self._island_now())
         self.prediction = (now, later, wait)
+        if self.state == BLOCKED and lock and now < self.min_room:
+            # still: turning now is the best and it touches. The end's distance gate below
+            # (max_lock_end) says when to lock, not that the turn fits: standing with the end
+            # read 0.299 / 0.301 m it unblocked every 0.1-0.5 s and the car crept on
+            # (2026-11-28 18:18 replay, LOGBOOK 12-07)
+            return
         if lock and self.end_seen is not None:
             # never lock while the end is still far ahead (see max_lock_end)
             lock = self.end_seen[1] - (self.odo - self.end_seen[0]) <= self.max_lock_end

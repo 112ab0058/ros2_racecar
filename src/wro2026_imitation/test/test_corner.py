@@ -620,6 +620,35 @@ def test_the_new_left_lock_turns_where_the_old_one_was_blocked(start):
         assert ok, (why, policy.events[:4])
 
 
+def test_blocked_stays_while_only_the_end_distance_wavers():
+    """
+    Standing blocked, the end read 0.299 / 0.301 m around max_lock_end (0.30 m).
+
+    2026-11-28 18:18 replay: the turn still did not fit (room -0.09 m, turning now the
+    best) but every 0.301 m read unblocked it, so the car could creep on. It leaves
+    blocked only when the turn fits, a later lock is better, or no corner is ahead.
+    """
+    policy = CornerPolicy('ccw')
+    policy.on_odom(0.0, 0.0, 0.0)
+    r = wall_scan([(-1.0, 0.2, 0.25, 0.2), (-1.0, -0.2, 2.0, -0.2)])
+    answer = [(True, -0.09, -0.09, 0.0)]
+    policy.predictor.ready = lambda *a, **k: answer[0]
+    policy._enter(BLOCKED)
+    for end in (0.299, 0.301, 0.299, 0.301, 0.305):
+        policy.armed_odo, policy.approach = policy.odo, True
+        policy.end_seen = (policy.odo, end)
+        policy._predict(r, np.arange(480) * INC)
+        assert policy.state == BLOCKED, end
+    answer[0] = (False, -0.09, 0.02, 0.1)                   # a later lock fits: drive on
+    policy._predict(r, np.arange(480) * INC)
+    assert policy.state == FOLLOW
+    policy._enter(BLOCKED)
+    answer[0] = (True, 0.02, 0.02, 0.0)                     # fits now: turn
+    policy.end_seen = (policy.odo, 0.29)
+    policy._predict(r, np.arange(480) * INC)
+    assert policy.state == TURN
+
+
 def test_blocked_follows_again_when_no_corner_is_ahead():
     """Moved by hand to where no wall end is ahead: follow again and drive."""
     policy = CornerPolicy('ccw')
