@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>r550_bringup</name>
+  <version>0.1.0</version>
+  <description>R550 top-level real-car and simulation stack launch integration and C70 camera configuration.</description>
+  <maintainer email="t112ab0058@ntut.org.tw">112ab0058</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>r550_base</exec_depend>
+  <exec_depend>r550_description</exec_depend>
+  <exec_depend>r550_lidar</exec_depend>
+  <exec_depend>r550_mission</exec_depend>
+  <exec_depend>r550_navigation</exec_depend>
+  <exec_depend>usb_cam</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
