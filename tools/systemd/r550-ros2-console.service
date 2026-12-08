@@ -1,0 +1,34 @@
+# systemd unit: R550 Unified Web Console (:9443)
+#
+# Install on Jetson Orin:
+#   sudo cp /srv/projects/wro_r550-ros2-racecar/tools/systemd/r550-ros2-console.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now r550-ros2-console.service
+#   sudo loginctl enable-linger user2
+#
+# Linger=yes is mandatory so systemd-logind (RemoveIPC=yes) does not purge
+# FastDDS shared-memory files in /dev/shm 10s after the last SSH logout.
+
+[Unit]
+Description=R550 ROS 2 Unified Web Console (:9443)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user2
+WorkingDirectory=/srv/projects/var
+Environment="ROS_DOMAIN_ID=10"
+Environment="ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"
+Environment="R550_AUTOSTART_STACK=false"
+Environment="R550_WEB_PORT=9443"
+Environment="R550_REPO_DIR=/srv/projects/wro_r550-ros2-racecar"
+Environment="R550_WS_DIR=/srv/projects/ws"
+Environment="R550_VAR_DIR=/srv/projects/var"
+Environment="PYTHONPATH=/opt/venv/lib/python3.12/site-packages"
+ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && [ -f /opt/venv/bin/activate ] && source /opt/venv/bin/activate; [ -f /srv/projects/ws/install/setup.bash ] && source /srv/projects/ws/install/setup.bash; exec ros2 run r550_web web_console'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
