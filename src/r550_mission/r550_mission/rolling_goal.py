@@ -485,8 +485,8 @@ def compute_rolling_goal(
     grid: OccupancyGridSnapshot,
     pose: Pose2D,
     direction: str = 'ccw',
-    lookahead_m: float = 0.85,
-    wall_margin_m: float = 0.16,
+    lookahead_m: float = 0.70,
+    wall_margin_m: float = 0.20,
     visual_offset: VisualTarget | None = None,
     *,
     occupied_threshold: int = 50,
@@ -544,7 +544,7 @@ def compute_rolling_goal(
         elif resolved_dir == 'cw' and rel_ang > 0.60:
             dir_penalty = 1.5 * abs(rel_ang)
 
-        score = -abs(plen - target_dist) + 0.25 * min(wd, 0.35) - dir_penalty
+        score = -abs(plen - target_dist) + 1.25 * min(wd, 0.30) - dir_penalty
         if score > best_score:
             best_score = score
             best_cell = (col, row)

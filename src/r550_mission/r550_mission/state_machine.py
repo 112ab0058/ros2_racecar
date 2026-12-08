@@ -93,8 +93,8 @@ class MissionStateMachine:
     def __init__(
         self,
         *,
-        lookahead_dist_m: float = 0.85,
-        wall_margin_m: float = 0.16,
+        lookahead_dist_m: float = 0.70,
+        wall_margin_m: float = 0.20,
         goal_refresh_dist_m: float = 0.45,
         goal_shift_threshold_m: float = 0.25,
         goal_min_update_period_s: float = 0.35,
@@ -107,8 +107,8 @@ class MissionStateMachine:
         visual_lateral_shift_m: float = 0.13,
         min_visual_area: float = 0.0,
         nav_stall_timeout_sec: float = 8.0,
-        max_consecutive_nav_aborts: int = 4,
-        nav_abort_retry_delay_s: float = 0.5,
+        max_consecutive_nav_aborts: int = 8,
+        nav_abort_retry_delay_s: float = 0.75,
     ) -> None:
         self.lookahead_dist_m = float(lookahead_dist_m)
         self.wall_margin_m = float(wall_margin_m)
@@ -639,6 +639,15 @@ class MissionStateMachine:
                     candidate.x - self._active_goal.x, candidate.y - self._active_goal.y
                 )
                 if goal_shift >= self.goal_shift_threshold_m:
+                    should_send = True
+                elif (
+                    self._last_progress_time is not None
+                    and (now - self._last_progress_time) >= 2.5
+                    and (
+                        self._last_goal_sent_time is None
+                        or (now - self._last_goal_sent_time) >= 2.0
+                    )
+                ):
                     should_send = True
 
         if should_send:

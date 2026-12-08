@@ -416,6 +416,12 @@ class RosBridge:
                 "safety_authorized": bool(msg.safety_authorized),
                 "visual_events_enabled": bool(msg.visual_events_enabled),
             }
+        if (
+            msg.outer_mode == "IDLE"
+            and msg.stop_reason == "COMPLETED"
+            and self.supervisor.snapshot()["mode"] == "AUTONOMOUS"
+        ):
+            self.supervisor.disarm_to_idle()
 
     def _on_battery(self, msg: BatteryState) -> None:
         volts = float(msg.voltage)

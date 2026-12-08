@@ -442,13 +442,23 @@ class SchemaRegistry:
     def enriched_schemas(self, node: Node | None = None, *, timeout_sec: float = 0.8) -> list[dict[str, Any]]:
         schemas = self.discover()
         saved = self.overrides.load()
+        online_nodes: set[str] | None = None
+        if node is not None:
+            try:
+                online_nodes = {
+                    f"{ns.rstrip('/')}/{name}" if ns and ns != "/" else f"/{name}"
+                    for name, ns in node.get_node_names_and_namespaces()
+                }
+            except Exception:
+                online_nodes = None
         for group in schemas:
             target = group["node"]
             field_names = [f["name"] for f in group["fields"]]
             node_saved = saved.get(target, {})
             live_vals: dict[str, Any] = {}
             node_online = False
-            if node is not None and field_names:
+            is_reachable = online_nodes is None or target in online_nodes
+            if node is not None and field_names and is_reachable:
                 try:
                     live_vals = self.get_parameters(node, target, field_names, timeout_sec=timeout_sec)
                     node_online = True
