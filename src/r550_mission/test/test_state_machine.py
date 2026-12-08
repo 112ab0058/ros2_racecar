@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
-from r550_mission.rolling_goal import Pose2D
+from r550_mission.rolling_goal import OccupancyGridSnapshot, Pose2D
 from r550_mission.state_machine import (
     INNER_CRUISE_LAP,
     INNER_FINISH_STOP,
@@ -27,7 +28,27 @@ from r550_mission.state_machine import (
     MissionStateMachine,
     SafetySnapshot,
 )
-from test_rolling_goal import _make_track_grid
+
+
+def _make_track_grid() -> OccupancyGridSnapshot:
+    res = 0.02
+    width = 100
+    height = 100
+    ox = -1.0
+    oy = -1.0
+    data = np.full((height, width), -1, dtype=np.int8)
+    xs = ox + (np.arange(width) + 0.5) * res
+    ys = oy + (np.arange(height) + 0.5) * res
+    gx, gy = np.meshgrid(xs, ys)
+    in_field = (np.abs(gx) <= 0.80) & (np.abs(gy) <= 0.80)
+    in_island = (np.abs(gx) <= 0.20) & (np.abs(gy) <= 0.20)
+    outer_wall = ((np.abs(gx) >= 0.80) & (np.abs(gx) <= 0.86) & (np.abs(gy) <= 0.86)) | (
+        (np.abs(gy) >= 0.80) & (np.abs(gy) <= 0.86) & (np.abs(gx) <= 0.86)
+    )
+    island_wall = in_island & ((np.abs(gx) >= 0.16) | (np.abs(gy) >= 0.16))
+    data[in_field & ~in_island] = 0
+    data[outer_wall | island_wall] = 100
+    return OccupancyGridSnapshot(width, height, res, ox, oy, data)
 
 
 def _healthy_safety(mode: str = OUTER_AUTONOMOUS) -> SafetySnapshot:
