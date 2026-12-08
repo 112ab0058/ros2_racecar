@@ -1,0 +1,22 @@
+# LSLIDAR N10P read-only node parameters (node name: r550_lidar).
+# Defaults in r550_lidar/lidar_node.py PARAMETERS must stay identical to this file.
+r550_lidar:
+  ros__parameters:
+    port: '/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0001-if00'
+    baud: 460800
+    frame_id: 'laser_link'
+    bins: 480
+    range_min: 0.1
+    range_max: 25.0
+    angle_offset_deg: 0.0
+    range_offset_m: 0.036
+    scan_timeout: 1.0
+    echo2_topic: 'scan_echo2'
+    mask_sectors_deg: '168:181,184:222'
+    footprint_check_enabled: true
+    footprint_margin_m: 0.0
+    laser_x_m: 0.13
+    laser_y_m: 0.0
+    footprint_x_min_m: -0.031
+    footprint_x_max_m: 0.240
+    footprint_y_max_m: 0.095

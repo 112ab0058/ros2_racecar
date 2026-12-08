@@ -1,0 +1,23 @@
+group_id: lidar
+title: "LSLIDAR N10P 光達"
+node: "/r550_lidar"
+preview_image_topic: ""
+fields:
+  - name: range_offset_m
+    label: "測距常數偏差扣除 (m)"
+    type: number
+    min: -0.20
+    max: 0.20
+    step: 0.001
+  - name: mask_sectors_deg
+    label: "車身遮罩角度區間 (deg)"
+    type: text
+  - name: footprint_check_enabled
+    label: "車體外框異物自檢警告"
+    type: boolean
+  - name: footprint_margin_m
+    label: "外框自檢擴張邊距 (m)"
+    type: slider
+    min: 0.0
+    max: 0.10
+    step: 0.005
