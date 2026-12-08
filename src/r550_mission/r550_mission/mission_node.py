@@ -87,6 +87,11 @@ class MissionNode(Node):
         visual_lateral_shift_m = float(self.declare_parameter('visual_lateral_shift_m', 0.13).value)
         min_visual_area = float(self.declare_parameter('min_visual_area', 0.0).value)
         nav_stall_timeout_sec = float(self.declare_parameter('nav_stall_timeout_sec', 8.0).value)
+        max_consecutive_nav_aborts = int(
+            self.declare_parameter('max_consecutive_nav_aborts', 4).value
+        )
+        if max_consecutive_nav_aborts < 1:
+            raise ValueError('max_consecutive_nav_aborts must be >= 1')
         self._reset_timeout_sec = float(
             self.declare_parameter('reset_service_timeout_sec', 1.0).value
         )
@@ -108,6 +113,7 @@ class MissionNode(Node):
             visual_lateral_shift_m=visual_lateral_shift_m,
             min_visual_area=min_visual_area,
             nav_stall_timeout_sec=nav_stall_timeout_sec,
+            max_consecutive_nav_aborts=max_consecutive_nav_aborts,
         )
         self.sm.update_config(
             target_laps=target_laps,
@@ -217,6 +223,9 @@ class MissionNode(Node):
             if ok and req.mode.strip().upper() == 'AUTONOMOUS':
                 self._pending_reset_futures = []
                 self._reset_started_at = None
+                self._nav_state = NAV_IDLE
+                self._goal_handle = None
+                self._goal_seq += 1
         resp.success = ok
         resp.message = message
         return resp
@@ -254,6 +263,13 @@ class MissionNode(Node):
                         self.sm.update_config(wall_margin_m=float(p.value))
                     elif p.name == 'visual_events_enabled':
                         self.sm.update_config(visual_events_enabled=bool(p.value))
+                    elif p.name == 'max_consecutive_nav_aborts':
+                        if int(p.value) < 1:
+                            return SetParametersResult(
+                                successful=False,
+                                reason='max_consecutive_nav_aborts must be >= 1',
+                            )
+                        self.sm.update_config(max_consecutive_nav_aborts=int(p.value))
         except Exception as exc:
             return SetParametersResult(successful=False, reason=str(exc))
         return SetParametersResult(successful=True)
@@ -313,6 +329,9 @@ class MissionNode(Node):
         self._rolling_goal_pub.publish(pose_msg)
 
         if not self._nav_client.server_is_ready():
+            with self._lock:
+                if self._nav_state == NAV_ABORTED:
+                    self._nav_state = NAV_IDLE
             self.get_logger().warning(
                 '/navigate_to_pose action server not ready; deferring goal send',
                 throttle_duration_sec=2.0,
@@ -321,9 +340,11 @@ class MissionNode(Node):
 
         goal_msg = NavigateToPose.Goal()
         goal_msg.pose = pose_msg
-        self._goal_seq += 1
-        seq = self._goal_seq
-        self._nav_state = NAV_ACTIVE
+        with self._lock:
+            self._goal_seq += 1
+            seq = self._goal_seq
+            self._goal_handle = None
+            self._nav_state = NAV_ACTIVE
         send_future = self._nav_client.send_goal_async(goal_msg)
         send_future.add_done_callback(lambda f, s=seq: self._on_goal_response(f, s))
 

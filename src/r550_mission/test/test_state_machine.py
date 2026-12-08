@@ -312,12 +312,48 @@ def test_safety_fault_and_nav_abort_latch_estop_and_require_reset():
     assert ok_reset
     assert sm.outer_mode == OUTER_IDLE
 
-    # 2. Nav2 ABORTED latches ESTOP
-    sm2 = MissionStateMachine()
+    # 2. Transient Nav2 ABORTED retries with fresh goal; progress/SUCCEEDED resets count;
+    #    max_consecutive_nav_aborts latches ESTOP
+    sm2 = MissionStateMachine(max_consecutive_nav_aborts=4)
     sm2.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
     sm2.step(0.0, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    for step_t in (0.5, 0.7, 0.9):
+        out_retry = sm2.step(
+            step_t, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True
+        )
+        assert out_retry.outer_mode == OUTER_AUTONOMOUS
+        assert out_retry.cancel_nav_goal is False
+        assert out_retry.goal_to_send is not None
+
+    # Robot makes progress while NAV_ACTIVE -> resets consecutive abort counter
+    moved_pose = Pose2D(-0.46, -0.50, 0.0)
+    out_prog = sm2.step(
+        1.1, grid=grid, pose=moved_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True
+    )
+    assert out_prog.outer_mode == OUTER_AUTONOMOUS
+
+    # 3 more aborts still recover, then NAV_SUCCEEDED resets counter again
+    for step_t in (1.3, 1.5, 1.7):
+        out_retry2 = sm2.step(
+            step_t, grid=grid, pose=moved_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True
+        )
+        assert out_retry2.outer_mode == OUTER_AUTONOMOUS
+        assert out_retry2.goal_to_send is not None
+
+    out_succ = sm2.step(
+        1.9, grid=grid, pose=moved_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_SUCCEEDED, reset_done=True
+    )
+    assert out_succ.outer_mode == OUTER_AUTONOMOUS
+
+    # Now 4 consecutive NAV_ABORTED steps latch ESTOP on the 4th
+    for step_t in (2.1, 2.3, 2.5):
+        out_r = sm2.step(
+            step_t, grid=grid, pose=moved_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True
+        )
+        assert out_r.outer_mode == OUTER_AUTONOMOUS
     out_abort = sm2.step(
-        0.5, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True
+        2.7, grid=grid, pose=moved_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True
     )
     assert out_abort.outer_mode == OUTER_ESTOP
     assert out_abort.stop_reason == 'NAV_ABORT'

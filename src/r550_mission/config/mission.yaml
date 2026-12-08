@@ -19,6 +19,7 @@ r550_mission:
     visual_lateral_shift_m: 0.13
     min_visual_area: 0.0
     nav_stall_timeout_sec: 8.0
+    max_consecutive_nav_aborts: 4
     reset_service_timeout_sec: 1.0
     map_frame: "map"
     base_frame: "base_link"
