@@ -3,10 +3,29 @@
 from __future__ import annotations
 
 import ast
+import math
+import os
 import pathlib
+import signal
+import subprocess
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 
+from ament_index_python.packages import get_package_share_directory
+from ament_index_python.resources import get_resource, get_resources
+from geometry_msgs.msg import TransformStamped, Twist
+from lifecycle_msgs.srv import GetState
+from nav_msgs.msg import OccupancyGrid, Odometry
 import pytest
+from rcl_interfaces.srv import GetParameters
+import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Imu, LaserScan
+from tf2_msgs.msg import TFMessage
+from tf2_ros import StaticTransformBroadcaster
 import yaml
 
 
@@ -155,3 +174,255 @@ def test_settings_schema_manifest_contract() -> None:
         assert field['name']
         assert field['label']
         assert field['type'] in valid_types
+
+
+def test_ament_index_settings_schema_registered() -> None:
+    """r550_navigation is registered in ament_index r550_settings_schema."""
+    resources = get_resources('r550_settings_schema')
+    assert 'r550_navigation' in resources
+    content, _prefix = get_resource('r550_settings_schema', 'r550_navigation')
+    rel_path = content.strip()
+    share_dir = pathlib.Path(get_package_share_directory('r550_navigation'))
+    assert (share_dir / rel_path).is_file()
+    assert (share_dir / 'settings_schema.yaml').is_file()
+
+
+def test_navigation_launch_show_args() -> None:
+    """navigation.launch.py --show-args succeeds and declares required arguments."""
+    res = subprocess.run(
+        ['ros2', 'launch', 'r550_navigation', 'navigation.launch.py', '--show-args'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f'--show-args failed:\n{res.stdout}\n{res.stderr}'
+    for arg_name in ('use_sim_time', 'overrides_file', 'autostart'):
+        assert arg_name in res.stdout
+
+
+def test_navigation_launch_live_ros_graph_and_overrides() -> None:
+    """Launch EKF + SLAM + Nav2 in r550-ros2:sim, check lifecycle, services, topics, overrides."""
+    overrides_data = {
+        '/r550_base': {
+            'ros__parameters': {
+                'max_vx': 0.25,
+            }
+        },
+        '/controller_server': {
+            'ros__parameters': {
+                'FollowPath.desired_linear_vel': 0.22,
+            }
+        },
+    }
+    with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False, encoding='utf-8') as fh:
+        yaml.safe_dump(overrides_data, fh)
+        overrides_path = fh.name
+
+    env = os.environ.copy()
+    env['ROS_DOMAIN_ID'] = '94'
+
+    proc = subprocess.Popen(
+        [
+            'ros2',
+            'launch',
+            'r550_navigation',
+            'navigation.launch.py',
+            'use_sim_time:=false',
+            'autostart:=true',
+            f'overrides_file:={overrides_path}',
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+
+    ctx = rclpy.Context()
+    ctx.init(domain_id=94)
+    probe = Node('nav_smoke_probe', context=ctx)
+    executor = SingleThreadedExecutor(context=ctx)
+    executor.add_node(probe)
+
+    static_tf = StaticTransformBroadcaster(probe)
+    tf_laser = TransformStamped()
+    tf_laser.header.frame_id = 'base_link'
+    tf_laser.child_frame_id = 'laser_link'
+    tf_laser.transform.translation.x = 0.13
+    tf_laser.transform.translation.z = 0.115
+    tf_laser.transform.rotation.w = 1.0
+
+    tf_imu = TransformStamped()
+    tf_imu.header.frame_id = 'base_link'
+    tf_imu.child_frame_id = 'imu_link'
+    tf_imu.transform.rotation.w = 1.0
+    static_tf.sendTransform([tf_laser, tf_imu])
+
+    odom_pub = probe.create_publisher(Odometry, '/odom', 10)
+    imu_pub = probe.create_publisher(Imu, '/imu/data', 10)
+    scan_pub = probe.create_publisher(LaserScan, '/scan', 10)
+
+    filtered_odoms: list[Odometry] = []
+    maps: list[OccupancyGrid] = []
+    tfs: list[TFMessage] = []
+
+    map_qos = QoSProfile(
+        depth=1,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        reliability=ReliabilityPolicy.RELIABLE,
+    )
+    probe.create_subscription(Odometry, '/odometry/filtered', filtered_odoms.append, 10)
+    probe.create_subscription(OccupancyGrid, '/map', maps.append, map_qos)
+    probe.create_subscription(TFMessage, '/tf', tfs.append, 100)
+
+    lifecycle_nodes = (
+        'slam_toolbox',
+        'controller_server',
+        'planner_server',
+        'behavior_server',
+        'bt_navigator',
+    )
+    state_clients = {
+        name: probe.create_client(GetState, f'/{name}/get_state')
+        for name in lifecycle_nodes
+    }
+    ctrl_param_cli = probe.create_client(GetParameters, '/controller_server/get_parameters')
+
+    try:
+        expected_nodes = {
+            'ekf_filter_node',
+            'slam_toolbox',
+            'controller_server',
+            'planner_server',
+            'behavior_server',
+            'bt_navigator',
+            'lifecycle_manager_navigation',
+        }
+
+        def _publish_sensors() -> None:
+            now_msg = probe.get_clock().now().to_msg()
+            odom = Odometry()
+            odom.header.stamp = now_msg
+            odom.header.frame_id = 'odom'
+            odom.child_frame_id = 'base_link'
+            odom.pose.pose.orientation.w = 1.0
+            odom.twist.covariance[0] = 0.001
+            odom.twist.covariance[7] = 0.001
+            odom_pub.publish(odom)
+
+            imu = Imu()
+            imu.header.stamp = now_msg
+            imu.header.frame_id = 'imu_link'
+            imu.orientation.w = 1.0
+            imu.angular_velocity_covariance[8] = 1.0e-6
+            imu_pub.publish(imu)
+
+            scan = LaserScan()
+            scan.header.stamp = now_msg
+            scan.header.frame_id = 'laser_link'
+            scan.angle_min = 0.0
+            scan.angle_increment = 2.0 * math.pi / 480.0
+            scan.angle_max = scan.angle_increment * 479.0
+            scan.range_min = 0.1
+            scan.range_max = 12.0
+            scan.ranges = [0.8] * 480
+            scan_pub.publish(scan)
+
+        deadline = time.monotonic() + 30.0
+        nodes_ready = False
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                out = proc.stdout.read() if proc.stdout else ''
+                pytest.fail(f'navigation.launch.py exited early ({proc.returncode}):\n{out}')
+            _publish_sensors()
+            executor.spin_once(timeout_sec=0.1)
+            discovered = set(probe.get_node_names())
+            if expected_nodes.issubset(discovered):
+                nodes_ready = True
+                break
+
+        assert nodes_ready, f'Missing nodes: {expected_nodes - set(probe.get_node_names())}'
+
+        # Wait for all managed lifecycle nodes to become active (id == 3)
+        active_deadline = time.monotonic() + 25.0
+        active_states = {name: False for name in lifecycle_nodes}
+        while time.monotonic() < active_deadline and not all(active_states.values()):
+            _publish_sensors()
+            for name, cli in state_clients.items():
+                if not active_states[name] and cli.service_is_ready():
+                    fut = cli.call_async(GetState.Request())
+                    while not fut.done() and time.monotonic() < active_deadline:
+                        executor.spin_once(timeout_sec=0.05)
+                    if fut.done() and fut.result() is not None:
+                        active_states[name] = fut.result().current_state.id == 3
+            executor.spin_once(timeout_sec=0.1)
+
+        for name, is_active in active_states.items():
+            assert is_active, f'{name} did not reach ACTIVE state'
+
+        # Verify /slam_toolbox/reset service exists on graph
+        services = dict(probe.get_service_names_and_types())
+        assert '/slam_toolbox/reset' in services
+
+        # Verify controller_server publishes Twist to /cmd_vel_nav (and nothing publishes /cmd_vel)
+        nav_pubs = probe.get_publishers_info_by_topic('/cmd_vel_nav')
+        assert any(
+            p.node_name == 'controller_server' and p.topic_type == 'geometry_msgs/msg/Twist'
+            for p in nav_pubs
+        ), f'Expected controller_server Twist publisher on /cmd_vel_nav, got {nav_pubs}'
+        assert probe.get_publishers_info_by_topic('/cmd_vel') == []
+
+        # Verify overrides_file took effect and settings_schema parameter names match live node
+        schema = _load_yaml(CONFIG_DIR / 'settings_schema.yaml')
+        schema_param_names = [f['name'] for f in schema['fields']]
+        assert ctrl_param_cli.wait_for_service(timeout_sec=5.0)
+        fut = ctrl_param_cli.call_async(GetParameters.Request(names=schema_param_names))
+        param_deadline = time.monotonic() + 5.0
+        while not fut.done() and time.monotonic() < param_deadline:
+            executor.spin_once(timeout_sec=0.05)
+        assert fut.done() and fut.result() is not None
+        values = fut.result().values
+        assert len(values) == len(schema_param_names)
+        assert values[0].type != 0  # ParameterType.PARAMETER_NOT_SET == 0
+        assert values[0].double_value == pytest.approx(0.22)
+        for name, val in zip(schema_param_names, values):
+            assert val.type != 0, f'Schema field {name} is not declared on /controller_server'
+
+        # Wait for EKF (/odometry/filtered + TF odom->base_link) and SLAM (/map + TF map->odom)
+        data_deadline = time.monotonic() + 15.0
+        saw_odom_tf = False
+        saw_map_tf = False
+        while time.monotonic() < data_deadline:
+            _publish_sensors()
+            executor.spin_once(timeout_sec=0.1)
+            for msg in tfs:
+                for tr in msg.transforms:
+                    if tr.header.frame_id == 'odom' and tr.child_frame_id == 'base_link':
+                        saw_odom_tf = True
+                    if tr.header.frame_id == 'map' and tr.child_frame_id == 'odom':
+                        saw_map_tf = True
+            if filtered_odoms and maps and saw_odom_tf and saw_map_tf:
+                break
+
+        assert filtered_odoms, 'EKF did not publish /odometry/filtered'
+        assert saw_odom_tf, 'EKF did not publish odom -> base_link TF'
+        assert maps, 'slam_toolbox did not publish /map'
+        assert saw_map_tf, 'slam_toolbox did not publish map -> odom TF'
+    finally:
+        executor.remove_node(probe)
+        probe.destroy_node()
+        ctx.shutdown()
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=5)
+        if os.path.exists(overrides_path):
+            os.unlink(overrides_path)
