@@ -6,21 +6,7 @@ import { initSettingsTab } from "/static/settings.js";
 import { initTeleopTab } from "/static/teleop.js";
 import { initVlmTab } from "/static/vlm.js";
 
-const urlToken = new URLSearchParams(window.location.search).get("k");
-if (urlToken) {
-  try {
-    localStorage.setItem("r550_console_token", urlToken);
-  } catch (_err) {
-    // ignore
-  }
-}
-const TOKEN = urlToken || (() => {
-  try {
-    return localStorage.getItem("r550_console_token") || "";
-  } catch (_err) {
-    return "";
-  }
-})();
+const TOKEN = new URLSearchParams(window.location.search).get("k") || "";
 
 async function api(method, path, body = undefined) {
   const opts = {

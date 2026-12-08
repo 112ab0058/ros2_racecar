@@ -98,6 +98,7 @@ def test_frontend_static_assets_and_rest_lifecycle(tmp_path: Path) -> None:
         assert "/static/app.js" in idx.text
         assert "E-STOP" in idx.text
 
+        # Static assets load WITHOUT ?k={token} or auth headers (browser ES modules / CSS)
         for asset in (
             "/static/styles.css",
             "/static/app.js",
@@ -107,11 +108,17 @@ def test_frontend_static_assets_and_rest_lifecycle(tmp_path: Path) -> None:
             "/static/settings.js",
             "/static/vlm.js",
         ):
-            r = httpx.get(f"{base}{asset}?k={token}", verify=ca_ctx, timeout=2.0)
-            assert r.status_code == 200, f"Missing asset {asset}"
+            r = httpx.get(f"{base}{asset}", verify=ca_ctx, timeout=2.0)
+            assert r.status_code == 200, f"Missing unauthenticated asset {asset}"
             assert token not in r.text
+            if asset == "/static/app.js":
+                assert "localStorage" not in r.text
 
-        teleop_js = httpx.get(f"{base}/static/teleop.js?k={token}", verify=ca_ctx, timeout=2.0).text
+        # Protected API still rejects unauthenticated requests
+        unauth_status = httpx.get(f"{base}/api/status", verify=ca_ctx, timeout=2.0)
+        assert unauth_status.status_code == 403
+
+        teleop_js = httpx.get(f"{base}/static/teleop.js", verify=ca_ctx, timeout=2.0).text
         for ev in (
             "pointerup",
             "pointercancel",
@@ -122,12 +129,12 @@ def test_frontend_static_assets_and_rest_lifecycle(tmp_path: Path) -> None:
         ):
             assert ev in teleop_js, f"Missing safety release handler {ev} in teleop.js"
 
-        audio_js = httpx.get(f"{base}/static/audio.js?k={token}", verify=ca_ctx, timeout=2.0).text
+        audio_js = httpx.get(f"{base}/static/audio.js", verify=ca_ctx, timeout=2.0).text
         assert "audioSession" in audio_js
         assert "playback" in audio_js
         assert "COMPLETED" in audio_js
 
-        vlm_js = httpx.get(f"{base}/static/vlm.js?k={token}", verify=ca_ctx, timeout=2.0).text
+        vlm_js = httpx.get(f"{base}/static/vlm.js", verify=ca_ctx, timeout=2.0).text
         vlm_block = vlm_js.split("export const VLM_LANGUAGES = [", 1)[1].split("];", 1)[0]
         assert "Chinese - Traditional Chinese" in vlm_block
         assert "Swahili" in vlm_block

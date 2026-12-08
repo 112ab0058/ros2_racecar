@@ -272,9 +272,14 @@ def test_http_and_ws_auth_enforcement_and_ca_public_download(tmp_path: Path) -> 
             assert 'name="k"' in r_root.text
             assert tok not in r_root.text
 
-        # Protected API & static endpoints reject missing or wrong token
+        # Static assets load without token (zero secrets/control capability)
+        for static_path in ("/static/app.js", "/static/styles.css"):
+            r_static = httpx.get(f"{base}{static_path}", verify=ca_ctx, timeout=2.0)
+            assert r_static.status_code == 200
+            assert tok not in r_static.text
+
+        # Protected API endpoints reject missing or wrong token
         for method, path in (
-            ("GET", "/static/app.js"),
             ("GET", "/api/status"),
             ("GET", "/api/settings/schema"),
             ("POST", "/api/estop"),

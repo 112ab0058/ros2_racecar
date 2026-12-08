@@ -153,7 +153,9 @@ def test_token_generation_permissions_constant_time_and_allowlist(tmp_path: Path
 
     assert is_public_path("/ca.crt") is True
     assert is_public_path("/api/health") is True
-    for protected in ("/", "/api/status", "/api/settings/schema", "/ws/control", "/ws/telemetry", "/static/app.js"):
+    assert is_public_path("/static/app.js") is True
+    assert is_public_path("/static/styles.css") is True
+    for protected in ("/", "/api/status", "/api/settings/schema", "/ws/control", "/ws/telemetry"):
         assert is_public_path(protected) is False
 
     redacted = redact_token(f"GET /?k={tok} Bearer {tok}", tok)

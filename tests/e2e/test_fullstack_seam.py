@@ -617,8 +617,12 @@ def test_fullstack_primary_seam_e2e(tmp_path: Path) -> None:
             assert root_no_tok.status_code == 200
             assert "<form" in root_no_tok.text and token not in root_no_tok.text
 
+            for static_path in ("/static/app.js", "/static/styles.css"):
+                r_static = client.get(f"{base_url}{static_path}")
+                assert r_static.status_code == 200
+                assert token not in r_static.text
+
             for method, path in (
-                ("GET", "/static/app.js"),
                 ("GET", "/api/status"),
                 ("GET", "/api/preflight"),
                 ("GET", "/api/settings/schema"),
