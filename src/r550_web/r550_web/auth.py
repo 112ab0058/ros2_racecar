@@ -67,8 +67,8 @@ def extract_token(
 
 
 def is_public_path(path: str) -> bool:
-    """Return True only for explicitly unauthenticated endpoints (`/ca.crt`, `/api/health`)."""
-    return path in PUBLIC_PATHS
+    """Return True for unauthenticated endpoints (`/ca.crt`, `/api/health`, `/static/*`)."""
+    return path in PUBLIC_PATHS or path.startswith("/static/")
 
 
 def redact_token(text: str, token: str) -> str:

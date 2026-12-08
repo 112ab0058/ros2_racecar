@@ -94,7 +94,7 @@ def make_server_cert(
 
     srv_key = directory / "server.key"
     srv_crt = directory / "server.crt"
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
         tmp_dir = Path(tmp)
         csr = tmp_dir / "server.csr"
         ext = tmp_dir / "ext.cnf"
