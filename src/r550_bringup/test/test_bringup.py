@@ -380,7 +380,10 @@ def test_sim_stack_show_args_overrides_and_vlm_paused_default(
         assert expected_arg in proc.stdout
 
     fake_vlm = _make_fake_pkg(tmp_path, 'r550_vlm', 'launch/vlm.launch.py')
-    base_ament = os.environ.get('AMENT_PREFIX_PATH', '')
+    base_ament = ':'.join(
+        p for p in os.environ.get('AMENT_PREFIX_PATH', '').split(':')
+        if p and pathlib.Path(p).name != 'r550_vlm'
+    )
     monkeypatch.setenv('AMENT_PREFIX_PATH', f'{fake_vlm}:{base_ament}')
 
     var_cfg = tmp_path / 'var' / 'config'
@@ -431,6 +434,12 @@ def test_sim_stack_show_args_overrides_and_vlm_paused_default(
     actions_unpaused = _expand_launch_actions('sim_stack.launch.py', {'vlm_paused': 'false'})
     includes_unpaused, _ = _extract_includes_and_nodes(actions_unpaused, ctx)
     assert includes_unpaused['vlm.launch.py']['paused'] == 'false'
+
+    # Explicit override launch_vlm:=false omits vlm.launch.py even when r550_vlm is installed
+    actions_vlm_disabled = _expand_launch_actions('sim_stack.launch.py', {'launch_vlm': 'false'})
+    includes_vlm_disabled, _ = _extract_includes_and_nodes(actions_vlm_disabled, ctx)
+    assert 'sim.launch.py' in includes_vlm_disabled
+    assert 'vlm.launch.py' not in includes_vlm_disabled
 
     # If r550_vlm is not installed yet, sim_stack still expands cleanly without raising
     monkeypatch.setenv('AMENT_PREFIX_PATH', base_ament)
