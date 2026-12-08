@@ -1,15 +1,15 @@
 from glob import glob
 
-from setuptools import find_packages, setup
+from setuptools import find_namespace_packages, setup
 
 package_name = 'r550_web'
 
 setup(
     name=package_name,
     version='0.1.0',
-    packages=find_packages(exclude=['test']),
+    packages=find_namespace_packages(include=['r550_web', 'r550_web.*']),
     package_data={
-        package_name: ['static/*'],
+        'r550_web.static': ['*'],
     },
     include_package_data=True,
     data_files=[

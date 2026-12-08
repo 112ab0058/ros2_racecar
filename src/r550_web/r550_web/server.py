@@ -60,6 +60,7 @@ def create_app(
     ros_bridge: RosBridge,
 ) -> FastAPI:
     """Create the FastAPI application wiring auth, REST APIs, and dual WebSockets."""
+    _install_token_redaction(token)
     conn_counter = itertools.count(1)
 
     @asynccontextmanager
