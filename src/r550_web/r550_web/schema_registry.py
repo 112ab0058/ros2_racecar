@@ -687,7 +687,7 @@ class SchemaRegistry:
             if group is not None:
                 nodes_to_clear.add(group["canonical_node"])
                 nodes_to_clear.update(group.get("fallback_nodes", []))
-            removed = any(self.overrides.reset_node(n) for n in sorted(nodes_to_clear) if n)
+            removed = any([self.overrides.reset_node(n) for n in sorted(nodes_to_clear) if n])
             fields = group["fields"] if group is not None else []
             live_res: dict[str, Any] = {}
             for live_target in [active_target, *sync_nodes]:

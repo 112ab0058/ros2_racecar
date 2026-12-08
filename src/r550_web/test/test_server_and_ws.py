@@ -263,9 +263,18 @@ def test_http_and_ws_auth_enforcement_and_ca_public_download(tmp_path: Path) -> 
         assert health_resp.status_code == 200
         assert tok not in health_resp.text
 
-        # Protected endpoints reject missing or wrong token
+        # Root / without valid token serves minimal token-entry HTML form (zero secrets)
+        for root_url in (f"{base}/", f"{base}/?k=wrong_token"):
+            r_root = httpx.get(root_url, verify=ca_ctx, timeout=2.0)
+            assert r_root.status_code == 200
+            assert "text/html" in r_root.headers.get("content-type", "")
+            assert "<form" in r_root.text
+            assert 'name="k"' in r_root.text
+            assert tok not in r_root.text
+
+        # Protected API & static endpoints reject missing or wrong token
         for method, path in (
-            ("GET", "/"),
+            ("GET", "/static/app.js"),
             ("GET", "/api/status"),
             ("GET", "/api/settings/schema"),
             ("POST", "/api/estop"),
@@ -277,7 +286,10 @@ def test_http_and_ws_auth_enforcement_and_ca_public_download(tmp_path: Path) -> 
             )
             assert r_bad.status_code in (401, 403)
 
-        # Valid token succeeds
+        # Valid token serves full console on / and succeeds on APIs
+        ok_root = httpx.get(f"{base}/?k={tok}", verify=ca_ctx, timeout=2.0)
+        assert ok_root.status_code == 200
+        assert "/static/app.js" in ok_root.text
         ok_resp = httpx.get(f"{base}/api/status?k={tok}", verify=ca_ctx, timeout=2.0)
         assert ok_resp.status_code == 200
 
@@ -409,6 +421,124 @@ def test_dual_mode_teleop_and_autonomous_safety_timeouts(tmp_path: Path) -> None
                     assert harness.mission_resets
 
         asyncio.run(_run())
+
+
+def test_bare_ping_and_heartbeat_never_keep_teleop_or_strict_hold_alive(tmp_path: Path) -> None:
+    with _running_console(tmp_path) as ctx:
+        base = ctx["base_url"]
+        ws_base = ctx["ws_url"]
+        tok = ctx["token"]
+        ca_ctx = ctx["ca_ctx"]
+        harness: _FakeRobotNode = ctx["harness"]
+
+        async def _run() -> None:
+            async with websockets.connect(f"{ws_base}/ws/control?k={tok}", ssl=ca_ctx) as ws:
+                # 1) TELEOP via {type: "teleop", vx, wz}, then keep WS open sending bare ping & heartbeat
+                await ws.send(
+                    json.dumps({"type": "teleop", "vx": 0.12, "wz": 0.0, "ts": time.monotonic() * 1000.0})
+                )
+                pong = json.loads(await ws.recv())
+                assert pong["type"] == "pong"
+                assert pong["control"]["mode"] == "TELEOP"
+
+                # Explicit {type: "heartbeat", holding: true} refreshes TELEOP hold
+                await asyncio.sleep(0.08)
+                await ws.send(
+                    json.dumps({"type": "heartbeat", "holding": True, "ts": time.monotonic() * 1000.0})
+                )
+                pong_hold = json.loads(await ws.recv())
+                assert pong_hold["control"]["mode"] == "TELEOP"
+                last_hold_t = time.monotonic()
+
+                # Now send ONLY bare ping/heartbeat (no holding: true) while WS stays open
+                deadline = last_hold_t + 0.34
+                timed_out = False
+                while time.monotonic() < deadline:
+                    for bare in ({"type": "ping"}, {"type": "heartbeat"}):
+                        await ws.send(json.dumps({**bare, "ts": time.monotonic() * 1000.0}))
+                        p = json.loads(await ws.recv())
+                        assert p["type"] == "pong"
+                    with harness.lock:
+                        if harness.heartbeats and harness.heartbeats[-1][1] == "IDLE":
+                            if any(
+                                t > last_hold_t and abs(vx) < 1e-6 and abs(wz) < 1e-6
+                                for t, vx, wz in harness.teleop_twists
+                            ):
+                                timed_out = True
+                                break
+                    await asyncio.sleep(0.04)
+                assert timed_out, "Bare ping/heartbeat must NEVER keep TELEOP alive past 0.35 s"
+
+                # Immediate stop via {type: "stop"}
+                await ws.send(json.dumps({"type": "teleop", "vx": 0.10, "wz": 0.0, "ts": time.monotonic() * 1000.0}))
+                assert json.loads(await ws.recv())["control"]["mode"] == "TELEOP"
+                await ws.send(json.dumps({"type": "stop", "ts": time.monotonic() * 1000.0}))
+                stop_pong = json.loads(await ws.recv())
+                assert stop_pong["control"]["mode"] == "IDLE"
+                assert stop_pong["control"]["vx"] == pytest.approx(0.0)
+
+                # 2) AUTONOMOUS with strict_hold=True: holding: true keeps alive, bare ping/heartbeat does NOT
+                async with httpx.AsyncClient(verify=ca_ctx, timeout=2.0) as client:
+                    arm_r = await client.post(
+                        f"{base}/api/mission/arm?k={tok}",
+                        json={"target_laps": 1, "direction": "ccw", "strict_hold": True},
+                    )
+                    assert arm_r.status_code == 200 and arm_r.json()["ok"] is True
+
+                for _ in range(4):
+                    await ws.send(
+                        json.dumps({"type": "heartbeat", "holding": True, "ts": time.monotonic() * 1000.0})
+                    )
+                    p = json.loads(await ws.recv())
+                    assert p["control"]["mode"] == "AUTONOMOUS"
+                    await asyncio.sleep(0.07)
+
+                strict_released_t = time.monotonic()
+                strict_stopped = False
+                while time.monotonic() < strict_released_t + 0.34:
+                    for bare in ({"type": "ping"}, {"type": "heartbeat"}):
+                        await ws.send(json.dumps({**bare, "ts": time.monotonic() * 1000.0}))
+                        _ = json.loads(await ws.recv())
+                    with harness.lock:
+                        if any(
+                            t > strict_released_t and m in ("ESTOP", "IDLE")
+                            for t, m, _, _ in harness.heartbeats
+                        ):
+                            strict_stopped = True
+                            break
+                    await asyncio.sleep(0.04)
+                assert strict_stopped, (
+                    "Bare ping/heartbeat must NEVER keep strict_hold=True AUTONOMOUS alive"
+                )
+
+        asyncio.run(_run())
+
+
+def test_settings_reset_restores_live_node_defaults_via_http(tmp_path: Path) -> None:
+    with _running_console(tmp_path) as ctx:
+        base = ctx["base_url"]
+        tok = ctx["token"]
+        ca_ctx = ctx["ca_ctx"]
+        harness: _FakeRobotNode = ctx["harness"]
+
+        assert harness.get_parameter("max_vx").value == pytest.approx(0.30)
+        save_r = httpx.post(
+            f"{base}/api/settings/save?k={tok}",
+            json={"node": "/r550_web_test_harness", "values": {"max_vx": 0.18}},
+            verify=ca_ctx,
+            timeout=3.0,
+        )
+        assert save_r.status_code == 200 and save_r.json()["ok"] is True
+        assert harness.get_parameter("max_vx").value == pytest.approx(0.18)
+
+        reset_r = httpx.post(
+            f"{base}/api/settings/reset?k={tok}",
+            json={"node": "/r550_web_test_harness"},
+            verify=ca_ctx,
+            timeout=3.0,
+        )
+        assert reset_r.status_code == 200 and reset_r.json()["ok"] is True
+        assert harness.get_parameter("max_vx").value == pytest.approx(0.30)
 
 
 def test_vlm_proxy_and_on_demand_camera_telemetry(tmp_path: Path) -> None:

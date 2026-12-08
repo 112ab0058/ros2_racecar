@@ -1,6 +1,7 @@
 group_id: base_safety
 title: "底盤與安全閘"
 node: "/r550_base"
+sim_node: "/safety_gate_node"
 preview_image_topic: ""
 fields:
   - name: enable_commands

@@ -250,19 +250,149 @@ fields:
             assert live == {"hue_min": 42, "enabled": True}
 
             # Save Default -> persists to <var>/config/overrides.yaml
+            save_res = registry.save_group_parameters(
+                client_node, "/r550_hsv_test_node", {"hue_min": 42, "enabled": True}
+            )
+            assert save_res["ok"] is True
             store = OverridesStore(var_dir)
-            store.save_node_params("/r550_hsv_test_node", {"hue_min": 42, "enabled": True})
             loaded = store.load()
             assert loaded["/r550_hsv_test_node"] == {"hue_min": 42, "enabled": True}
 
-            # Reset to Factory -> removes node entry
-            store.reset_node("/r550_hsv_test_node")
+            # Reset to Factory -> removes node entry AND restores live ROS params to initial defaults
+            reset_res = registry.reset_parameters(client_node, "/r550_hsv_test_node")
+            assert reset_res["ok"] is True
+            assert reset_res["removed"] is True
             assert "/r550_hsv_test_node" not in store.load()
+            assert target.get_parameter("hue_min").value == 10
+            assert target.get_parameter("enabled").value is False
         finally:
             spin_stop.set()
             t.join(timeout=2.0)
             executor.shutdown()
             client_node.destroy_node()
             target.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_schema_groups_sync_nodes_and_sim_node_fallback(tmp_path: Path) -> None:
+    extra_dir = tmp_path / "schemas"
+    nav_dir = extra_dir / "fake_nav"
+    base_dir = extra_dir / "fake_base"
+    nav_dir.mkdir(parents=True)
+    base_dir.mkdir(parents=True)
+
+    (nav_dir / "settings_schema.yaml").write_text(
+        """
+groups:
+  - group_id: nav_ctrl
+    title: "Ctrl"
+    node: "/fake_ctrl"
+    fields:
+      - name: vel
+        label: "Vel"
+        type: number
+        default: 0.28
+  - group_id: nav_cm
+    title: "Costmap"
+    node: "/fake_local_cm"
+    sync_nodes:
+      - "/fake_global_cm"
+    fields:
+      - name: inflation
+        label: "Inflation"
+        type: number
+        default: 0.28
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    (base_dir / "settings_schema.yaml").write_text(
+        """
+group_id: base_safety
+title: "Base"
+node: "/r550_base"
+sim_node: "/safety_gate_node"
+fields:
+  - name: max_vx
+    label: "Max Vx"
+    type: number
+    default: 0.30
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    var_dir = tmp_path / "var"
+    registry = SchemaRegistry(var_dir=var_dir, extra_dirs=[extra_dir], use_ament_index=False)
+    groups = registry.discover()
+    assert [g["group_id"] for g in groups] == ["base_safety", "nav_ctrl", "nav_cm"]
+
+    rclpy.init()
+    try:
+        local_cm = Node("fake_local_cm")
+        local_cm.declare_parameter("inflation", 0.28)
+        global_cm = Node("fake_global_cm")
+        global_cm.declare_parameter("inflation", 0.28)
+        sim_gate = Node("safety_gate_node")
+        sim_gate.declare_parameter("max_vx", 0.30)
+        client_node = Node("schema_group_client")
+
+        executor = SingleThreadedExecutor()
+        for n in (local_cm, global_cm, sim_gate, client_node):
+            executor.add_node(n)
+
+        import threading
+
+        spin_stop = threading.Event()
+
+        def _spin() -> None:
+            while not spin_stop.is_set():
+                executor.spin_once(timeout_sec=0.02)
+
+        t = threading.Thread(target=_spin, daemon=True)
+        t.start()
+        try:
+            # Wait briefly for graph discovery
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                names = {name for name, _ in client_node.get_node_names_and_namespaces()}
+                if {"fake_local_cm", "fake_global_cm", "safety_gate_node"}.issubset(names):
+                    break
+                time.sleep(0.02)
+
+            enriched = {g["group_id"]: g for g in registry.enriched_schemas(client_node)}
+            assert enriched["base_safety"]["node"] == "/safety_gate_node"
+            assert enriched["base_safety"]["node_online"] is True
+
+            # Apply via /r550_base resolves to /safety_gate_node in sim
+            res_base = registry.apply_group_parameters(client_node, "/r550_base", {"max_vx": 0.22})
+            assert res_base["ok"] is True
+            assert sim_gate.get_parameter("max_vx").value == pytest.approx(0.22)
+
+            # Save/apply on nav_cm mirrors to /fake_global_cm
+            save_cm = registry.save_group_parameters(
+                client_node, "/fake_local_cm", {"inflation": 0.34}
+            )
+            assert save_cm["ok"] is True
+            assert local_cm.get_parameter("inflation").value == pytest.approx(0.34)
+            assert global_cm.get_parameter("inflation").value == pytest.approx(0.34)
+            saved = registry.overrides.load()
+            assert saved["/fake_local_cm"]["inflation"] == pytest.approx(0.34)
+            assert saved["/fake_global_cm"]["inflation"] == pytest.approx(0.34)
+
+            # Reset restores both local & global costmap and clears overrides
+            rst_cm = registry.reset_parameters(client_node, "/fake_local_cm")
+            assert rst_cm["ok"] is True
+            assert local_cm.get_parameter("inflation").value == pytest.approx(0.28)
+            assert global_cm.get_parameter("inflation").value == pytest.approx(0.28)
+            assert "/fake_local_cm" not in registry.overrides.load()
+            assert "/fake_global_cm" not in registry.overrides.load()
+        finally:
+            spin_stop.set()
+            t.join(timeout=2.0)
+            executor.shutdown()
+            for n in (client_node, sim_gate, global_cm, local_cm):
+                n.destroy_node()
     finally:
         rclpy.try_shutdown()

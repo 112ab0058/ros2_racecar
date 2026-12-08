@@ -40,6 +40,8 @@ let controlWs = null;
 let telemetryWs = null;
 let activeTab = "teleop";
 let rttMs = null;
+let latestControlMode = "IDLE";
+let latestStrictHold = true;
 
 function sendControl(payload) {
   if (controlWs && controlWs.readyState === WebSocket.OPEN) {
@@ -63,6 +65,8 @@ function updateTopbar(status) {
   const stack = status.stack || {};
 
   const mode = safety.mode || control.mode || "IDLE";
+  latestControlMode = mode;
+  latestStrictHold = Boolean(control.strict_hold);
   const banner = document.getElementById("mode-banner");
   banner.className = `mode-banner mode-${mode.toLowerCase()}`;
   document.getElementById("banner-mode").textContent = mode;
@@ -123,7 +127,11 @@ function connectControlWs() {
 
 setInterval(() => {
   if (controlWs && controlWs.readyState === WebSocket.OPEN) {
-    sendControl({ type: "heartbeat", ts: performance.now() });
+    if (latestControlMode === "AUTONOMOUS" && !latestStrictHold) {
+      sendControl({ type: "heartbeat", ts: performance.now() });
+    } else {
+      sendControl({ type: "ping", ts: performance.now() });
+    }
   }
 }, 100);
 
