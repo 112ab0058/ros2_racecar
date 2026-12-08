@@ -20,7 +20,7 @@ WHEELTEC R550 mini 阿克曼平台（Jetson Orin + C30D STM32 + LSLIDAR N10P + C
 | `r550_mission` | L4 任務決策 | 是 | **任務狀態機**、滾動前視目標點**繞場任務**、**視覺事件狀態**插槽 |
 | `r550_web` | 旁路操作介面 | 是 | `:9443` **統一控制台**（FastAPI TLS、死人開關、Schema 自動發現、堆疊管理） |
 | `r550_vlm` | 旁路語意觀察 | 是 | 唯讀**視覺語言旁路**（OpenAI 相容 Ollama 推論與模型卸載） |
-| `r550_bringup` | 啟動整合 | 是 | 實車啟動組態與官方 `usb_cam` 參數設定 |
+| `r550_bringup` | 啟動整合 | 是 | 實車（`real_stack.launch.py`）與模擬（`sim_stack.launch.py`）啟動整合與官方 `usb_cam`／C70 標定組態 |
 | `r550_sim` | 模擬環境 | **否** | Gazebo Harmonic 1:1 阿克曼車模與環狀賽道（僅供本地 / `sim` 容器測試） |
 | `r550_hsv` / `r550_fusion` | 第二階段擴充 | 預留 | 可插拔 2D 顏色遮罩與光達／影像投影融合節點 |
 
@@ -36,6 +36,10 @@ bash tools/sync_and_build.sh --pull
 
 # 3. 系統與硬體佔用預檢
 python3 tools/preflight.py --json
+
+# 4. 啟動實車 / 模擬總成（或由 :9443 統一控制台啟動）
+ros2 launch r550_bringup real_stack.launch.py
+ros2 launch r550_bringup sim_stack.launch.py headless:=true
 ```
 
 ## 活文件導覽（受眾三分法）

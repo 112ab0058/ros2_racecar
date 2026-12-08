@@ -26,9 +26,9 @@ flowchart TD
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
-    IDLE --> TELEOP: start_teleop (按住死人開關)
-    TELEOP --> IDLE: stop / 放開停止
-    IDLE --> AUTONOMOUS: start_auto (武裝啟動)
+    IDLE --> TELEOP: /ws/control teleop (按住死人開關)
+    TELEOP --> IDLE: 放開停止 (< 0.35s 歸零)
+    IDLE --> AUTONOMOUS: POST /api/mission/arm (/mission/set_mode)
 
     state AUTONOMOUS {
         [*] --> START_INIT
@@ -42,7 +42,7 @@ stateDiagram-v2
         CRUISE_LAP --> FINISH_STOP: 達目標圈數 (無粉紅模式)
     }
 
-    AUTONOMOUS --> IDLE: FINISH_STOP 完成停回起點
+    AUTONOMOUS --> IDLE: FINISH_STOP 停回起點或 POST /api/mission/stop
     IDLE --> ESTOP: 急停 / 安全故障
     TELEOP --> ESTOP: 急停 / 回授斷訊 / 低電壓
     AUTONOMOUS --> ESTOP: 急停 / 安全故障 / Nav2 逾時卡死
@@ -63,5 +63,5 @@ flowchart LR
     GATE -->|"通過"| AKM["曲率保持加減速 + 左右最小半徑夾限<br/>|vx| < 0.02 m/s 強制 wz = 0"]
     AKM --> TX["11-byte C30D 控制封包 (20 Hz)"]
 
-    UNLOAD["呼叫 /vlm/unload_model"] --> PAUSE["先設 r550_vlm paused=true"] --> KEEPALIVE["POST /api/generate keep_alive: 0<br/>釋放統一記憶體 (離線不影響控制)"]
+    UNLOAD["POST /api/vlm/unload -> /vlm/unload_model"] --> PAUSE["先設 r550_vlm paused=true"] --> KEEPALIVE["POST /api/generate keep_alive: 0<br/>釋放統一記憶體 (離線不影響控制)"]
 ```
