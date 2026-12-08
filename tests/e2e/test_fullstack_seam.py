@@ -613,8 +613,12 @@ def test_fullstack_primary_seam_e2e(tmp_path: Path) -> None:
             assert ca_resp.status_code == 200
             assert ca_resp.content == cert_mgr.ca_crt.read_bytes()
 
+            root_no_tok = client.get(f"{base_url}/")
+            assert root_no_tok.status_code == 200
+            assert "<form" in root_no_tok.text and token not in root_no_tok.text
+
             for method, path in (
-                ("GET", "/"),
+                ("GET", "/static/app.js"),
                 ("GET", "/api/status"),
                 ("GET", "/api/preflight"),
                 ("GET", "/api/settings/schema"),

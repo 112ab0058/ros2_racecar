@@ -100,6 +100,7 @@ class ControlSupervisor:
         self.speed: float = DEFAULT_SPEED
         self.turn_radius: float = DEFAULT_TURN_RADIUS
         self.last_ping_at: float = 0.0
+        self.last_hold_at: float = 0.0
         self.active_conn_id: int | None = None
         self.estop_reason: str = ""
 
@@ -131,10 +132,11 @@ class ControlSupervisor:
         *,
         speed: float | None = None,
         turn_radius: float | None = None,
+        vx: float | None = None,
+        wz: float | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self.active_conn_id = conn_id
-            self.last_ping_at = now
             if speed is not None and math.isfinite(float(speed)):
                 self.speed = min(MAX_SPEED, max(MIN_SPEED, float(speed)))
             if turn_radius is not None and math.isfinite(float(turn_radius)):
@@ -146,6 +148,28 @@ class ControlSupervisor:
                 self.wz = 0.0
                 return self._locked_decision()
 
+            if action is None and (vx is not None or wz is not None):
+                vx_f = float(vx) if vx is not None else 0.0
+                wz_f = float(wz) if wz is not None else 0.0
+                if (
+                    not (math.isfinite(vx_f) and math.isfinite(wz_f))
+                    or (abs(vx_f) < 1e-6 and abs(wz_f) < 1e-6)
+                ):
+                    if self.mode == "TELEOP":
+                        self.mode = "IDLE"
+                    self.action = "stop"
+                    self.vx = 0.0
+                    self.wz = 0.0
+                    return self._locked_decision()
+                clamped_vx = max(-MAX_SPEED, min(MAX_SPEED, vx_f))
+                self.mode = "TELEOP"
+                self.strict_hold = True
+                self.action = "manual"
+                self.vx = clamped_vx
+                self.wz = wz_f
+                self.last_hold_at = now
+                return self._locked_decision()
+
             if not action or action == "stop" or action not in TELEOP_ACTIONS:
                 if self.mode == "TELEOP":
                     self.mode = "IDLE"
@@ -154,7 +178,7 @@ class ControlSupervisor:
                 self.wz = 0.0
                 return self._locked_decision()
 
-            vx, wz = compute_teleop_twist(
+            comp_vx, comp_wz = compute_teleop_twist(
                 action,
                 speed=self.speed,
                 turn_radius=self.turn_radius,
@@ -162,8 +186,9 @@ class ControlSupervisor:
             self.mode = "TELEOP"
             self.strict_hold = True
             self.action = action
-            self.vx = vx
-            self.wz = wz
+            self.vx = comp_vx
+            self.wz = comp_wz
+            self.last_hold_at = now
             return self._locked_decision()
 
     def on_heartbeat(
@@ -172,12 +197,34 @@ class ControlSupervisor:
         now: float,
         *,
         strict_hold: bool | None = None,
+        holding: bool | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self.active_conn_id = conn_id
-            self.last_ping_at = now
             if strict_hold is not None and self.mode == "AUTONOMOUS":
                 self.strict_hold = bool(strict_hold)
+            if self.mode == "AUTONOMOUS" and not self.strict_hold:
+                self.last_ping_at = now
+            if holding is True:
+                self.last_hold_at = now
+            return self._locked_decision()
+
+    def on_ping(self, conn_id: int, now: float) -> dict[str, Any]:
+        with self._lock:
+            self.active_conn_id = conn_id
+            if self.mode == "AUTONOMOUS" and not self.strict_hold:
+                self.last_ping_at = now
+            return self._locked_decision()
+
+    def on_stop(self, conn_id: int) -> dict[str, Any]:
+        with self._lock:
+            self.active_conn_id = conn_id
+            if self.mode == "TELEOP":
+                self.mode = "IDLE"
+            self.strict_hold = True
+            self.action = "stop"
+            self.vx = 0.0
+            self.wz = 0.0
             return self._locked_decision()
 
     def arm_autonomous(self, now: float, *, strict_hold: bool = False) -> tuple[bool, str]:
@@ -190,6 +237,7 @@ class ControlSupervisor:
             self.vx = 0.0
             self.wz = 0.0
             self.last_ping_at = now
+            self.last_hold_at = now
             return True, "AUTONOMOUS armed"
 
     def disarm_to_idle(self) -> dict[str, Any]:
@@ -247,7 +295,7 @@ class ControlSupervisor:
     def step(self, now: float) -> tuple[str | None, dict[str, Any]]:
         with self._lock:
             event: str | None = None
-            if self.mode == "TELEOP" and (now - self.last_ping_at) > self.teleop_timeout_sec:
+            if self.mode == "TELEOP" and (now - self.last_hold_at) > self.teleop_timeout_sec:
                 self.mode = "IDLE"
                 self.strict_hold = True
                 self.action = "stop"
@@ -255,10 +303,11 @@ class ControlSupervisor:
                 self.wz = 0.0
                 event = "teleop_timeout"
             elif self.mode == "AUTONOMOUS":
+                last_at = self.last_hold_at if self.strict_hold else self.last_ping_at
                 timeout = (
                     self.teleop_timeout_sec if self.strict_hold else self.auto_timeout_sec
                 )
-                if (now - self.last_ping_at) > timeout:
+                if (now - last_at) > timeout:
                     self.mode = "ESTOP"
                     self.strict_hold = True
                     self.action = "stop"
@@ -638,10 +687,12 @@ class RosBridge:
     def handle_ws_teleop(
         self,
         conn_id: int,
-        action: str | None,
+        action: str | None = None,
         *,
         speed: float | None = None,
         turn_radius: float | None = None,
+        vx: float | None = None,
+        wz: float | None = None,
     ) -> dict[str, Any]:
         decision = self.supervisor.on_teleop(
             conn_id,
@@ -649,6 +700,8 @@ class RosBridge:
             time.monotonic(),
             speed=speed,
             turn_radius=turn_radius,
+            vx=vx,
+            wz=wz,
         )
         self._publish_control(decision, force_zero=(decision["mode"] != "TELEOP"))
         return decision
@@ -658,13 +711,27 @@ class RosBridge:
         conn_id: int,
         *,
         strict_hold: bool | None = None,
+        holding: bool | None = None,
     ) -> dict[str, Any]:
         decision = self.supervisor.on_heartbeat(
             conn_id,
             time.monotonic(),
             strict_hold=strict_hold,
+            holding=holding,
         )
-        self._publish_control(decision)
+        if decision["mode"] != "IDLE" or self._last_mode_published != "IDLE":
+            self._publish_control(decision)
+        return decision
+
+    def handle_ws_ping(self, conn_id: int) -> dict[str, Any]:
+        decision = self.supervisor.on_ping(conn_id, time.monotonic())
+        if decision["mode"] == "AUTONOMOUS" and not decision["strict_hold"]:
+            self._publish_control(decision)
+        return decision
+
+    def handle_ws_stop(self, conn_id: int) -> dict[str, Any]:
+        decision = self.supervisor.on_stop(conn_id)
+        self._publish_control(decision, force_zero=True)
         return decision
 
     def handle_ws_disconnect(self, conn_id: int) -> None:

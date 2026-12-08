@@ -45,6 +45,46 @@ _MIME_TYPES = {
     ".png": "image/png",
 }
 
+_TOKEN_ENTRY_HTML = """<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R550 統一控制台 — 驗證存取權杖</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; width: min(92vw, 380px); }
+    h1 { font-size: 1.15rem; margin: 0 0 10px; }
+    p { font-size: 0.9rem; color: #8b949e; margin: 0 0 16px; }
+    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3; margin-bottom: 12px; }
+    button { width: 100%; padding: 10px 14px; border-radius: 8px; border: 0; background: #238636; color: #fff; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>R550 統一控制台</h1>
+    <p>請輸入主機端產生的存取權杖（console_token）以開啟控制台。</p>
+    <form method="get" action="/">
+      <input id="token-input" name="k" type="password" autocomplete="off" placeholder="輸入 console_token" required />
+      <button type="submit">驗證並進入控制台</button>
+    </form>
+  </main>
+</body>
+</html>
+"""
+
+
+async def _parse_optional_json(request: Request) -> dict[str, Any]:
+    """Parse an optional JSON object request body, returning `{}` on empty or invalid input."""
+    try:
+        raw = await request.body()
+        if not raw:
+            return {}
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
 
 def _install_token_redaction(token: str) -> None:
     filt = TokenRedactFilter(token)
@@ -81,6 +121,12 @@ def create_app(
             return await call_next(request)
         candidate = extract_token(request.query_params, request.headers)
         if not verify_token(candidate, token):
+            if path == "/" and request.method == "GET":
+                return HTMLResponse(
+                    content=_TOKEN_ENTRY_HTML,
+                    status_code=200,
+                    headers={"Cache-Control": "no-store"},
+                )
             return JSONResponse(
                 status_code=403,
                 content={"ok": False, "error": "unauthorized"},
@@ -146,13 +192,7 @@ def create_app(
 
     @app.post("/api/stack/start")
     async def start_stack(request: Request) -> JSONResponse:
-        body: dict[str, Any] = {}
-        try:
-            raw = await request.body()
-            if raw:
-                body = json.loads(raw)
-        except Exception:
-            body = {}
+        body = await _parse_optional_json(request)
         res = stack_manager.start_stack(
             launch_cmd=body.get("launch_cmd"),
             skip_preflight=body.get("skip_preflight"),
@@ -167,13 +207,8 @@ def create_app(
 
     @app.post("/api/maps/export")
     async def export_map(request: Request) -> JSONResponse:
-        name = None
-        try:
-            raw = await request.body()
-            if raw:
-                name = json.loads(raw).get("name")
-        except Exception:
-            pass
+        body = await _parse_optional_json(request)
+        name = body.get("name")
         grid = ros_bridge.get_map_raw()
         if grid is None:
             return JSONResponse(
@@ -189,13 +224,7 @@ def create_app(
 
     @app.post("/api/bags/start")
     async def start_bag(request: Request) -> dict[str, Any]:
-        body: dict[str, Any] = {}
-        try:
-            raw = await request.body()
-            if raw:
-                body = json.loads(raw)
-        except Exception:
-            body = {}
+        body = await _parse_optional_json(request)
         return stack_manager.start_recording(name=body.get("name"), topics=body.get("topics"))
 
     @app.post("/api/bags/stop")
@@ -223,15 +252,12 @@ def create_app(
                 status_code=400,
                 content={"ok": False, "error": "invalid_payload"},
             )
-        schemas = schema_registry.discover()
-        fields = next((g["fields"] for g in schemas if g["node"] == target_node), None)
         try:
             res = await asyncio.to_thread(
-                schema_registry.apply_parameters,
+                schema_registry.apply_group_parameters,
                 ros_bridge.node,
                 target_node,
                 values,
-                schema_fields=fields,
             )
             return JSONResponse(status_code=200, content=res)
         except Exception as exc:
@@ -247,53 +273,29 @@ def create_app(
         values = body.get("values", {})
         if not target_node or not isinstance(values, dict) or not values:
             return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_payload"})
-        schemas = schema_registry.discover()
-        fields = next((g["fields"] for g in schemas if g["node"] == target_node), None)
-        apply_res: dict[str, Any] = {"ok": False, "skipped": True}
-        try:
-            apply_res = await asyncio.to_thread(
-                schema_registry.apply_parameters,
-                ros_bridge.node,
-                target_node,
-                values,
-                schema_fields=fields,
-                timeout_sec=0.8,
-            )
-        except Exception as exc:
-            apply_res = {"ok": False, "message": str(exc)}
-        path = schema_registry.overrides.save_node_params(target_node, values)
-        return JSONResponse(
-            status_code=200,
-            content={"ok": True, "overrides_path": str(path), "apply": apply_res},
+        res = await asyncio.to_thread(
+            schema_registry.save_group_parameters,
+            ros_bridge.node,
+            target_node,
+            values,
         )
+        return JSONResponse(status_code=200, content=res)
 
     @app.post("/api/settings/reset")
     async def reset_settings(request: Request) -> dict[str, Any]:
-        body: dict[str, Any] = {}
-        try:
-            raw = await request.body()
-            if raw:
-                body = json.loads(raw)
-        except Exception:
-            body = {}
+        body = await _parse_optional_json(request)
         target_node = str(body.get("node", "")).strip()
-        if target_node:
-            removed = schema_registry.overrides.reset_node(target_node)
-            return {"ok": True, "node": target_node, "removed": removed}
-        schema_registry.overrides.reset_all()
-        return {"ok": True, "reset_all": True}
+        return await asyncio.to_thread(
+            schema_registry.reset_parameters,
+            ros_bridge.node,
+            target_node,
+        )
 
     # ---- Mission Arm / Stop / E-STOP / Reset ----
 
     @app.post("/api/mission/arm")
     async def arm_mission(request: Request) -> JSONResponse:
-        body: dict[str, Any] = {}
-        try:
-            raw = await request.body()
-            if raw:
-                body = json.loads(raw)
-        except Exception:
-            body = {}
+        body = await _parse_optional_json(request)
 
         target_laps = int(body.get("target_laps", 2))
         direction = str(body.get("direction", "auto"))
@@ -364,13 +366,8 @@ def create_app(
 
     @app.post("/api/reset_estop")
     async def reset_estop(request: Request) -> dict[str, Any]:
-        reason = "web_reset"
-        try:
-            raw = await request.body()
-            if raw:
-                reason = str(json.loads(raw).get("reason", reason))
-        except Exception:
-            pass
+        body = await _parse_optional_json(request)
+        reason = str(body.get("reason", "web_reset"))
 
         decision = ros_bridge.supervisor.reset_estop()
         ros_bridge._publish_control(decision, force_zero=True)
@@ -470,19 +467,27 @@ def create_app(
                 client_ts = msg.get("ts")
                 if mtype == "estop":
                     decision = ros_bridge.trigger_estop("ws_estop")
+                elif mtype == "stop":
+                    decision = ros_bridge.handle_ws_stop(conn_id)
                 elif mtype == "teleop" or (mtype == "ping" and msg.get("mode") == "TELEOP"):
                     decision = ros_bridge.handle_ws_teleop(
                         conn_id,
-                        msg.get("action", "stop"),
+                        msg.get("action"),
                         speed=msg.get("speed"),
                         turn_radius=msg.get("turn_radius"),
+                        vx=msg.get("vx"),
+                        wz=msg.get("wz"),
                     )
-                else:
+                elif mtype == "heartbeat":
                     strict = msg.get("strict_hold")
+                    holding = msg.get("holding")
                     decision = ros_bridge.handle_ws_heartbeat(
                         conn_id,
                         strict_hold=bool(strict) if strict is not None else None,
+                        holding=bool(holding) if holding is not None else None,
                     )
+                else:
+                    decision = ros_bridge.handle_ws_ping(conn_id)
                 await websocket.send_text(
                     json.dumps(
                         {

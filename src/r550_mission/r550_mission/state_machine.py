@@ -43,7 +43,7 @@ NAV_ABORTED = 'ABORTED'
 NAV_CANCELED = 'CANCELED'
 
 FATAL_SAFETY_REASONS = frozenset(
-    {'ESTOP', 'LOW_VOLTAGE', 'FEEDBACK_TIMEOUT', 'NON_FINITE', 'RUN_TIME_OVER'}
+    {'ESTOP', 'LOW_VOLTAGE', 'FEEDBACK_TIMEOUT', 'NON_FINITE'}
 )
 
 
@@ -395,21 +395,54 @@ class MissionStateMachine:
                     return self._output(goal_to_send=finish_goal, cancel_nav_goal=cancel_goal)
             return self._output(cancel_nav_goal=cancel_goal)
 
-        # PARK_PINK: drive into pink zone and complete mission on arrival
+        # PARK_PINK: drive into pink zone and transition to FINISH_STOP on arrival
         if self.inner_state == INNER_PARK_PINK:
             if nav_state == NAV_SUCCEEDED or (
                 self._active_goal is not None
                 and math.hypot(pose.x - self._active_goal.x, pose.y - self._active_goal.y)
                 <= self.finish_tolerance_m
             ):
-                self._complete_mission()
-                return self._output(cancel_nav_goal=cancel_goal)
+                self.inner_state = INNER_FINISH_STOP
+                self._visual_target = None
+                gate = self.start_gate or pose
+                dist_gate = math.hypot(pose.x - gate.x, pose.y - gate.y)
+                if (
+                    dist_gate > self.finish_tolerance_m
+                    and self._is_gate_ahead_reachable(pose, gate)
+                ):
+                    finish_goal = RollingGoal(
+                        x=gate.x,
+                        y=gate.y,
+                        yaw=gate.yaw,
+                        clearance_m=0.25,
+                        path_length_m=dist_gate,
+                    )
+                    self._active_goal = finish_goal
+                    self._last_goal_sent_time = now
+                    return self._output(goal_to_send=finish_goal, cancel_nav_goal=cancel_goal)
+                self._active_goal = None
+                return self._output(cancel_nav_goal=True)
             goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=force_goal)
             return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
 
         # Lap progress tracking during CRUISE_LAP / PASS_RED_RIGHT / PASS_GREEN_LEFT
         if self._update_lap_progress(pose):
             if self.target_laps > 0 and self.completed_laps >= self.target_laps:
+                if self.visual_events_enabled:
+                    pink = self._select_detection(detections, frozenset({'PINK'}))
+                    if pink is not None:
+                        self.inner_state = INNER_PARK_PINK
+                        self._visual_target = VisualTarget(
+                            mode=VISUAL_PARK_PINK,
+                            azimuth_rad=pink.azimuth_rad,
+                            has_3d_point=pink.has_3d_point,
+                            map_x=pink.map_x,
+                            map_y=pink.map_y,
+                            lateral_shift_m=self.visual_lateral_shift_m,
+                        )
+                        self._visual_last_seen = now
+                        goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=True)
+                        return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
                 self.inner_state = INNER_FINISH_STOP
                 self._visual_target = None
                 gate = self.start_gate or pose
@@ -549,22 +582,6 @@ class MissionStateMachine:
                 self._visual_target = None
                 return True
             return False
-
-        on_final_lap = self.target_laps > 0 and self.completed_laps >= max(0, self.target_laps - 1)
-        if on_final_lap:
-            pink = self._select_detection(detections, frozenset({'PINK'}))
-            if pink is not None:
-                self.inner_state = INNER_PARK_PINK
-                self._visual_target = VisualTarget(
-                    mode=VISUAL_PARK_PINK,
-                    azimuth_rad=pink.azimuth_rad,
-                    has_3d_point=pink.has_3d_point,
-                    map_x=pink.map_x,
-                    map_y=pink.map_y,
-                    lateral_shift_m=self.visual_lateral_shift_m,
-                )
-                self._visual_last_seen = now
-                return True
 
         det = self._select_detection(detections, frozenset({'RED', 'GREEN'}))
         if det is not None:

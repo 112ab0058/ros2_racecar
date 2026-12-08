@@ -58,7 +58,6 @@ def _real_stack_actions(context) -> list:
         node_overrides.get('r550_base', {}),
         {
             'max_vx': 'max_vx',
-            'max_run_time': 'max_run_time',
             'min_battery_voltage': 'min_battery_voltage',
             'port': 'port',
         },

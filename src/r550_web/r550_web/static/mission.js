@@ -77,18 +77,22 @@ export function initMissionTab(container, ctx) {
   });
 
   function stopAutoHold() {
+    const wasHolding = Boolean(holdTimer);
     if (holdTimer) {
       clearInterval(holdTimer);
       holdTimer = null;
+    }
+    if (wasHolding && strictBox.checked) {
+      ctx.sendControl({ type: "heartbeat", holding: false, strict_hold: true, ts: performance.now() });
     }
   }
 
   holdBtn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     stopAutoHold();
-    ctx.sendControl({ type: "heartbeat", strict_hold: true, ts: performance.now() });
+    ctx.sendControl({ type: "heartbeat", holding: true, strict_hold: true, ts: performance.now() });
     holdTimer = setInterval(() => {
-      ctx.sendControl({ type: "heartbeat", strict_hold: true, ts: performance.now() });
+      ctx.sendControl({ type: "heartbeat", holding: true, strict_hold: true, ts: performance.now() });
     }, 100);
   });
   for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {

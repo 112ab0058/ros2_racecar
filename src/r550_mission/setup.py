@@ -10,6 +10,10 @@ setup(
     packages=find_packages(exclude=['test']),
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
+        (
+            'share/ament_index/resource_index/r550_settings_schema',
+            ['resource/r550_settings_schema/' + package_name],
+        ),
         ('share/' + package_name, ['package.xml', 'config/settings_schema.yaml']),
         ('share/' + package_name + '/config', glob('config/*.yaml')),
         ('share/' + package_name + '/launch', glob('launch/*.launch.py')),

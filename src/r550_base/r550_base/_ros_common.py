@@ -1,16 +1,18 @@
-"""Shared ROS 2 parameter and SafetyStatus helpers internal to r550_base."""
+"""Shared ROS 2 parameter, callback mixin, and SafetyStatus helpers internal to r550_base."""
 
 from __future__ import annotations
 
 import time
 from typing import Any
 
-from r550_msgs.msg import SafetyStatus
+from geometry_msgs.msg import Twist
+from r550_msgs.msg import SafetyHeartbeat, SafetyStatus
+from r550_msgs.srv import ResetEstop
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
-from .safety_gate import SafetyDecision, SafetyGate
+from .safety_gate import SOURCE_AUTONOMOUS, SOURCE_TELEOP, SafetyDecision, SafetyGate
 
 SAFETY_PARAMETERS: tuple[tuple[str, Any], ...] = (
     ('command_rate', 20.0),
@@ -29,7 +31,6 @@ SAFETY_PARAMETERS: tuple[tuple[str, Any], ...] = (
     ('min_battery_voltage', 10.5),
     ('battery_hysteresis', 0.2),
     ('battery_filter_time', 2.0),
-    ('max_run_time', 0.0),
 )
 
 GATE_TUNABLE_KEYS = frozenset({
@@ -49,7 +50,6 @@ GATE_TUNABLE_KEYS = frozenset({
     'min_battery_voltage',
     'battery_hysteresis',
     'battery_filter_time',
-    'max_run_time',
 })
 
 
@@ -82,7 +82,6 @@ def build_safety_gate(params: dict[str, Any]) -> SafetyGate:
         min_battery_voltage=float(params['min_battery_voltage']),
         battery_hysteresis=float(params['battery_hysteresis']),
         battery_filter_time=float(params['battery_filter_time']),
-        max_run_time=float(params['max_run_time']),
     )
 
 
@@ -133,3 +132,55 @@ def node_monotonic_time(node: Node) -> float:
     if node.get_parameter('use_sim_time').value:
         return node.get_clock().now().nanoseconds * 1e-9
     return time.monotonic()
+
+
+class SafetyGateRosMixin:
+    """Shared ROS 2 safety topic/service callbacks and transition logger."""
+
+    def _register_safety_interfaces(self) -> None:
+        self._last_block_reason: str | None = None
+        self.create_subscription(Twist, '/cmd_vel_teleop', self._on_teleop_cmd, 10)
+        self.create_subscription(Twist, '/cmd_vel_nav', self._on_nav_cmd, 10)
+        self.create_subscription(SafetyHeartbeat, '/safety/heartbeat', self._on_heartbeat, 10)
+        self.create_service(ResetEstop, '/safety/reset_estop', self._on_reset_estop)
+        self.add_on_set_parameters_callback(self._on_set_parameters)
+
+    def _on_teleop_cmd(self, msg: Twist) -> None:
+        with self._lock:
+            self.gate.set_cmd(SOURCE_TELEOP, node_monotonic_time(self), msg.linear.x, msg.angular.z)
+
+    def _on_nav_cmd(self, msg: Twist) -> None:
+        with self._lock:
+            self.gate.set_cmd(
+                SOURCE_AUTONOMOUS, node_monotonic_time(self), msg.linear.x, msg.angular.z
+            )
+
+    def _on_heartbeat(self, msg: SafetyHeartbeat) -> None:
+        with self._lock:
+            self.gate.set_heartbeat(
+                node_monotonic_time(self),
+                msg.mode,
+                strict_hold=msg.strict_hold,
+                source=msg.source,
+            )
+
+    def _on_reset_estop(
+        self, req: ResetEstop.Request, resp: ResetEstop.Response
+    ) -> ResetEstop.Response:
+        with self._lock:
+            ok, message = self.gate.reset_estop(req.reason)
+        resp.success = ok
+        resp.message = message
+        return resp
+
+    def _on_set_parameters(self, parameters):
+        with self._lock:
+            return apply_safety_param_updates(self.gate, parameters)
+
+    def _log_block_transition(self, decision: SafetyDecision) -> None:
+        if decision.block_reason != self._last_block_reason:
+            self.get_logger().info(
+                f'safety_gate state: mode={decision.mode} source={decision.active_source} '
+                f'block={decision.block_reason}'
+            )
+            self._last_block_reason = decision.block_reason

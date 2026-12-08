@@ -19,7 +19,6 @@ BLOCK_NONE = 'NONE'
 BLOCK_NOT_AUTHORIZED = 'NOT_AUTHORIZED'
 BLOCK_ESTOP = 'ESTOP'
 BLOCK_HEARTBEAT_TIMEOUT = 'HEARTBEAT_TIMEOUT'
-BLOCK_RUN_TIME_OVER = 'RUN_TIME_OVER'
 BLOCK_FEEDBACK_TIMEOUT = 'FEEDBACK_TIMEOUT'
 BLOCK_LOW_VOLTAGE = 'LOW_VOLTAGE'
 BLOCK_CMD_TIMEOUT = 'CMD_TIMEOUT'
@@ -77,7 +76,6 @@ class SafetyGate:
         min_battery_voltage: float = 10.5,
         battery_hysteresis: float = 0.2,
         battery_filter_time: float = 2.0,
-        max_run_time: float = 0.0,
     ) -> None:
         self._validate_params(
             cmd_timeout=cmd_timeout,
@@ -110,7 +108,6 @@ class SafetyGate:
         self.min_battery_voltage = float(min_battery_voltage)
         self.battery_hysteresis = float(battery_hysteresis)
         self.battery_filter_time = float(battery_filter_time)
-        self.max_run_time = float(max_run_time)
 
         self.mode = MODE_IDLE
         self.strict_hold = True
@@ -129,9 +126,6 @@ class SafetyGate:
         self.battery_voltage_filtered: float | None = None
         self.voltage_time: float | None = None
         self.low_voltage_tripped = False
-
-        self.start_time: float | None = None
-        self.run_time_over = False
 
         self.out_vx = 0.0
         self.out_wz = 0.0
@@ -252,8 +246,6 @@ class SafetyGate:
         slot.vx = float(vx)
         slot.wz = float(wz)
         slot.non_finite = False
-        if self.start_time is None and self.enable_commands and self.mode == source:
-            self.start_time = t
         return True
 
     def set_voltage(self, t: float, volts: float) -> None:
@@ -314,15 +306,6 @@ class SafetyGate:
             return SOURCE_NONE, BLOCK_HEARTBEAT_TIMEOUT, False
 
         active_source = self.mode  # TELEOP or AUTONOMOUS
-
-        if (
-            self.max_run_time > 0.0
-            and self.start_time is not None
-            and now - self.start_time > self.max_run_time
-        ):
-            self.run_time_over = True
-        if self.run_time_over:
-            return active_source, BLOCK_RUN_TIME_OVER, True
 
         if last_feedback_time is None or now - last_feedback_time > self.feedback_timeout:
             return active_source, BLOCK_FEEDBACK_TIMEOUT, True
