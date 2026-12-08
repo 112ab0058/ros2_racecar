@@ -470,3 +470,88 @@ def test_finish_stop_handles_ahead_and_abeam_ackermann_start_gate():
     assert out_abeam.inner_state == INNER_NONE
     assert out_abeam.stop_reason == 'COMPLETED'
     assert out_abeam.cancel_nav_goal is True
+
+
+def test_finish_stop_large_heading_delta_completes_cleanly():
+    """Corner-entry pose with large heading delta (1.24 rad) completes without sending infeasible goal."""
+    grid = _make_track_grid()
+    start_pose = Pose2D(-0.50, -0.50, 0.0)
+
+    sm = MissionStateMachine(start_gate_radius_m=0.40, start_exit_radius_m=0.50)
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm.step(0.0, grid=grid, pose=start_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    t = 0.2
+    for p in _drive_ccw_lap_poses()[:-5]:
+        t += 0.2
+        sm.step(t, grid=grid, pose=p, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
+
+    # Gate is 0.30 m directly ahead along robot's current heading (-1.24 rad),
+    # so fwd=0.30, lat=0.0, but heading delta to gate.yaw (0.0) is 1.24 rad (> 0.50 rad).
+    entry_yaw = -1.24
+    corner_entry = Pose2D(
+        start_pose.x - 0.30 * math.cos(entry_yaw),
+        start_pose.y - 0.30 * math.sin(entry_yaw),
+        entry_yaw,
+    )
+    out = sm.step(
+        t + 0.2,
+        grid=grid,
+        pose=corner_entry,
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out.completed_laps == 1
+    assert out.outer_mode == OUTER_IDLE
+    assert out.inner_state == INNER_NONE
+    assert out.stop_reason == 'COMPLETED'
+    assert out.goal_to_send is None
+    assert out.cancel_nav_goal is True
+
+
+def test_finish_stop_nav_aborted_completes_cleanly():
+    """NAV_ABORTED while in FINISH_STOP immediately completes mission instead of retrying or latching ESTOP."""
+    grid = _make_track_grid()
+    start_pose = Pose2D(-0.50, -0.50, 0.0)
+
+    sm = MissionStateMachine(start_gate_radius_m=0.40, start_exit_radius_m=0.50)
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm.step(0.0, grid=grid, pose=start_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    t = 0.2
+    for p in _drive_ccw_lap_poses()[:-5]:
+        t += 0.2
+        sm.step(t, grid=grid, pose=p, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
+
+    # Straight forward approach from behind enters FINISH_STOP
+    approach_pose = Pose2D(-0.75, -0.50, 0.0)
+    out_fin = sm.step(
+        t + 0.2,
+        grid=grid,
+        pose=approach_pose,
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_fin.completed_laps == 1
+    assert out_fin.inner_state == INNER_FINISH_STOP
+    assert out_fin.goal_to_send is not None
+
+    # Nav2 aborts the final approach goal -> must complete cleanly, not retry or ESTOP
+    out_aborted = sm.step(
+        t + 0.4,
+        grid=grid,
+        pose=approach_pose,
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ABORTED,
+        reset_done=True,
+    )
+    assert out_aborted.outer_mode == OUTER_IDLE
+    assert out_aborted.inner_state == INNER_NONE
+    assert out_aborted.stop_reason == 'COMPLETED'
+    assert out_aborted.goal_to_send is None
+    assert out_aborted.cancel_nav_goal is True
