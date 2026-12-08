@@ -78,8 +78,8 @@ class MissionNode(Node):
         goal_min_update_period_s = float(
             self.declare_parameter('goal_min_update_period_s', 0.35).value
         )
-        start_gate_radius_m = float(self.declare_parameter('start_gate_radius_m', 0.30).value)
-        start_exit_radius_m = float(self.declare_parameter('start_exit_radius_m', 0.45).value)
+        start_gate_radius_m = float(self.declare_parameter('start_gate_radius_m', 0.40).value)
+        start_exit_radius_m = float(self.declare_parameter('start_exit_radius_m', 0.50).value)
         min_lap_distance_m = float(self.declare_parameter('min_lap_distance_m', 2.4).value)
         min_lap_angle_rad = float(self.declare_parameter('min_lap_angle_rad', 4.5).value)
         finish_tolerance_m = float(self.declare_parameter('finish_tolerance_m', 0.15).value)

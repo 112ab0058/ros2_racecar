@@ -402,3 +402,71 @@ def test_nav_abort_retry_backoff_prevents_burst_estop():
     assert out4.outer_mode == OUTER_ESTOP
     assert out4.stop_reason == 'NAV_ABORT'
     assert out4.cancel_nav_goal is True
+
+
+def test_finish_stop_handles_ahead_and_abeam_ackermann_start_gate():
+    grid = _make_track_grid()
+    start_pose = Pose2D(-0.50, -0.50, 0.0)
+
+    # Case A: Robot finishes lap 1 directly behind start_gate (start_gate is ahead) -> enters FINISH_STOP
+    sm_ahead = MissionStateMachine(start_gate_radius_m=0.40, start_exit_radius_m=0.50)
+    sm_ahead.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm_ahead.step(0.0, grid=grid, pose=start_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    t = 0.2
+    for p in _drive_ccw_lap_poses()[:-5]:
+        t += 0.2
+        sm_ahead.step(t, grid=grid, pose=p, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
+
+    # Approach start gate straight from behind (-0.75, -0.50, yaw=0.0): dist=0.25 <= 0.40, dx_body=+0.25
+    out_fin = sm_ahead.step(
+        t + 0.2,
+        grid=grid,
+        pose=Pose2D(-0.75, -0.50, 0.0),
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_fin.completed_laps == 1
+    assert out_fin.inner_state == INNER_FINISH_STOP
+    assert out_fin.goal_to_send is not None
+
+    # Arrive at start_gate -> IDLE(COMPLETED)
+    out_done = sm_ahead.step(
+        t + 0.4,
+        grid=grid,
+        pose=start_pose,
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_done.outer_mode == OUTER_IDLE
+    assert out_done.stop_reason == 'COMPLETED'
+
+    # Case B: Robot crosses start_gate zone abeam/laterally offset (Ackermann-unreachable sideways)
+    sm_abeam = MissionStateMachine(start_gate_radius_m=0.40, start_exit_radius_m=0.50)
+    sm_abeam.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm_abeam.step(0.0, grid=grid, pose=start_pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    t = 0.2
+    for p in _drive_ccw_lap_poses()[:-5]:
+        t += 0.2
+        sm_abeam.step(t, grid=grid, pose=p, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
+
+    # Corner-cut pose (-0.30, -0.30, yaw=-0.65): dist=0.28 <= 0.40, start_gate is sideways/behind
+    out_abeam = sm_abeam.step(
+        t + 0.2,
+        grid=grid,
+        pose=Pose2D(-0.30, -0.30, -0.65),
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_abeam.completed_laps == 1
+    assert out_abeam.outer_mode == OUTER_IDLE
+    assert out_abeam.inner_state == INNER_NONE
+    assert out_abeam.stop_reason == 'COMPLETED'
+    assert out_abeam.cancel_nav_goal is True

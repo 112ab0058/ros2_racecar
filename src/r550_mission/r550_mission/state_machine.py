@@ -98,8 +98,8 @@ class MissionStateMachine:
         goal_refresh_dist_m: float = 0.45,
         goal_shift_threshold_m: float = 0.25,
         goal_min_update_period_s: float = 0.35,
-        start_gate_radius_m: float = 0.30,
-        start_exit_radius_m: float = 0.45,
+        start_gate_radius_m: float = 0.40,
+        start_exit_radius_m: float = 0.50,
         min_lap_distance_m: float = 2.4,
         min_lap_angle_rad: float = 4.5,
         finish_tolerance_m: float = 0.15,
@@ -371,9 +371,13 @@ class MissionStateMachine:
         if self.inner_state == INNER_FINISH_STOP:
             if self.start_gate is not None:
                 dist_gate = math.hypot(pose.x - self.start_gate.x, pose.y - self.start_gate.y)
-                if dist_gate <= self.finish_tolerance_m or nav_state == NAV_SUCCEEDED:
+                if (
+                    dist_gate <= self.finish_tolerance_m
+                    or nav_state == NAV_SUCCEEDED
+                    or not self._is_gate_ahead_reachable(pose, self.start_gate)
+                ):
                     self._complete_mission()
-                    return self._output(cancel_nav_goal=cancel_goal)
+                    return self._output(cancel_nav_goal=True)
                 if force_goal:
                     finish_goal = RollingGoal(
                         x=self.start_gate.x,
@@ -406,9 +410,12 @@ class MissionStateMachine:
                 self._visual_target = None
                 gate = self.start_gate or pose
                 dist_gate = math.hypot(pose.x - gate.x, pose.y - gate.y)
-                if dist_gate <= self.finish_tolerance_m:
+                if (
+                    dist_gate <= self.finish_tolerance_m
+                    or not self._is_gate_ahead_reachable(pose, gate)
+                ):
                     self._complete_mission()
-                    return self._output(cancel_nav_goal=cancel_goal)
+                    return self._output(cancel_nav_goal=True)
                 finish_goal = RollingGoal(
                     x=gate.x,
                     y=gate.y,
@@ -454,6 +461,17 @@ class MissionStateMachine:
         self._visual_target = None
         self._consecutive_nav_aborts = 0
         self._abort_retry_at = None
+
+    @staticmethod
+    def _is_gate_ahead_reachable(pose: Pose2D, gate: Pose2D) -> bool:
+        """Return True if start gate lies forward within an Ackermann approach cone."""
+        dx = gate.x - pose.x
+        dy = gate.y - pose.y
+        cos_y = math.cos(pose.yaw)
+        sin_y = math.sin(pose.yaw)
+        fwd = dx * cos_y + dy * sin_y
+        lat = -dx * sin_y + dy * cos_y
+        return fwd >= 0.15 and abs(lat) <= 0.20
 
     def _is_nav_stalled(self, now: float, pose: Pose2D, *, nav_state: str = NAV_ACTIVE) -> bool:
         if self._last_progress_pose is None or self._last_progress_time is None:
