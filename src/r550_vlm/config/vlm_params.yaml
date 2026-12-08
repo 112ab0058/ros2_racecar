@@ -1,0 +1,15 @@
+r550_vlm:
+  ros__parameters:
+    image_topic: "/camera/image/compressed"
+    result_topic: "/vlm/result"
+    api_base_url: "http://127.0.0.1:11434/v1"
+    api_key: "ollama"
+    model: "qwen3-vl:2b-instruct-q8_0"
+    interval_sec: 5.0
+    prompt: "Briefly describe the scene and the main objects in 1-2 sentences."
+    language: "Chinese - Traditional Chinese"
+    paused: true
+    max_tokens: 128
+    timeout_sec: 30.0
+    max_image_size: 640
+    jpeg_quality: 85

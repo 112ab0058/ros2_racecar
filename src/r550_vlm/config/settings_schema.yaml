@@ -1,0 +1,170 @@
+group_id: vlm
+title: "視覺語言旁路 (VLM)"
+node: "/r550_vlm"
+preview_image_topic: ""
+fields:
+  - name: paused
+    label: "暫停推論 (卸載模型前自動開啟)"
+    type: boolean
+  - name: interval_sec
+    label: "推論間隔秒數 (s)"
+    type: slider
+    min: 0.5
+    max: 60.0
+    step: 0.5
+  - name: language
+    label: "輸出語言"
+    type: select
+    options:
+      - "English"
+      - "French"
+      - "Portuguese"
+      - "German"
+      - "Romanian"
+      - "Swedish"
+      - "Danish"
+      - "Bulgarian"
+      - "Russian"
+      - "Czech"
+      - "Greek"
+      - "Ukrainian"
+      - "Spanish"
+      - "Dutch"
+      - "Slovak"
+      - "Croatian"
+      - "Polish"
+      - "Lithuanian"
+      - "Norwegian Bokmål"
+      - "Norwegian Nynorsk"
+      - "Persian"
+      - "Slovenian"
+      - "Gujarati"
+      - "Latvian"
+      - "Italian"
+      - "Occitan"
+      - "Nepali"
+      - "Marathi"
+      - "Belarusian"
+      - "Serbian"
+      - "Luxembourgish"
+      - "Venetian"
+      - "Assamese"
+      - "Welsh"
+      - "Silesian"
+      - "Asturian"
+      - "Chhattisgarhi"
+      - "Awadhi"
+      - "Maithili"
+      - "Bhojpuri"
+      - "Sindhi"
+      - "Irish"
+      - "Faroese"
+      - "Hindi"
+      - "Punjabi"
+      - "Bengali"
+      - "Oriya"
+      - "Tajik"
+      - "Eastern Yiddish"
+      - "Lombard"
+      - "Ligurian"
+      - "Sicilian"
+      - "Friulian"
+      - "Sardinian"
+      - "Galician"
+      - "Catalan"
+      - "Icelandic"
+      - "Tosk Albanian"
+      - "Limburgish"
+      - "Dari"
+      - "Afrikaans"
+      - "Macedonian"
+      - "Sinhala"
+      - "Urdu"
+      - "Magahi"
+      - "Bosnian"
+      - "Armenian"
+      - "Chinese - Simplified Chinese"
+      - "Chinese - Traditional Chinese"
+      - "Chinese - Cantonese"
+      - "Burmese"
+      - "Arabic - Standard"
+      - "Arabic - Najdi"
+      - "Arabic - Levantine"
+      - "Arabic - Egyptian"
+      - "Arabic - Moroccan"
+      - "Arabic - Mesopotamian"
+      - "Arabic - Ta'izzi-Adeni"
+      - "Arabic - Tunisian"
+      - "Hebrew"
+      - "Maltese"
+      - "Indonesian"
+      - "Malay"
+      - "Tagalog"
+      - "Cebuano"
+      - "Javanese"
+      - "Sundanese"
+      - "Minangkabau"
+      - "Balinese"
+      - "Banjar"
+      - "Pangasinan"
+      - "Iloko"
+      - "Waray (Philippines)"
+      - "Tamil"
+      - "Telugu"
+      - "Kannada"
+      - "Malayalam"
+      - "Turkish"
+      - "North Azerbaijani"
+      - "Northern Uzbek"
+      - "Kazakh"
+      - "Bashkir"
+      - "Tatar"
+      - "Thai"
+      - "Lao"
+      - "Finnish"
+      - "Estonian"
+      - "Hungarian"
+      - "Vietnamese"
+      - "Khmer"
+      - "Japanese"
+      - "Korean"
+      - "Georgian"
+      - "Basque"
+      - "Haitian"
+      - "Papiamento"
+      - "Kabuverdianu"
+      - "Tok Pisin"
+      - "Swahili"
+  - name: prompt
+    label: "英文提示詞"
+    type: text
+  - name: model
+    label: "模型名稱"
+    type: text
+  - name: api_base_url
+    label: "OpenAI 相容 API 位址"
+    type: text
+  - name: max_tokens
+    label: "最大輸出 Token 數"
+    type: number
+    min: 16
+    max: 2048
+    step: 16
+  - name: timeout_sec
+    label: "推論逾時 (s)"
+    type: number
+    min: 1.0
+    max: 120.0
+    step: 1.0
+  - name: max_image_size
+    label: "縮圖最長邊上限 (px)"
+    type: slider
+    min: 160
+    max: 1280
+    step: 32
+  - name: jpeg_quality
+    label: "JPEG 壓縮品質"
+    type: slider
+    min: 10
+    max: 100
+    step: 5
