@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SYNC_SCRIPT = REPO_ROOT / "tools" / "sync_and_build.sh"
 RUNTIME_PKGS_FILE = REPO_ROOT / "tools" / "runtime_packages.txt"
 PREFLIGHT_SCRIPT = REPO_ROOT / "tools" / "preflight.py"
+CHECK_MD_LINKS_SCRIPT = REPO_ROOT / "tools" / "check_md_links.py"
 
 EXPECTED_RUNTIME_PKGS = [
     "r550_msgs",
@@ -436,3 +437,71 @@ def test_preflight_detects_linger_no_wifi_powersave_on_and_synthetic_proc() -> N
         assert data["devices"]["ok"] is False
         assert data["devices"]["items"][0]["occupied_by"][0]["pid"] == 4242
         assert data["devices"]["items"][0]["occupied_by"][0]["command"] == "other_cam_app"
+
+
+def test_check_md_links_detects_broken_links_and_passes_valid_repo() -> None:
+    with tempfile.TemporaryDirectory(prefix="r550_verify_") as tmp:
+        base = Path(tmp)
+        (base / "docs").mkdir()
+        (base / "README.md").write_text("[OK](docs/PRESENT.md)\n[Broken](docs/MISSING.md)\n", encoding="utf-8")
+        (base / "docs" / "PRESENT.md").write_text("# Present\n", encoding="utf-8")
+
+        bad = subprocess.run(
+            ["python3", str(CHECK_MD_LINKS_SCRIPT), "--repo", str(base)],
+            capture_output=True,
+            text=True,
+        )
+        assert bad.returncode != 0
+        assert "MISSING.md" in bad.stdout
+
+        (base / "README.md").write_text("[OK](docs/PRESENT.md)\n", encoding="utf-8")
+        good = subprocess.run(
+            ["python3", str(CHECK_MD_LINKS_SCRIPT), "--repo", str(base)],
+            capture_output=True,
+            text=True,
+        )
+        assert good.returncode == 0, good.stdout + good.stderr
+
+
+def test_living_docs_exist_and_have_zero_broken_links() -> None:
+    living_docs = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "docs" / "ARCHITECTURE.md",
+        REPO_ROOT / "docs" / "OPERATIONS_FLOW.md",
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "GLOSSARY.md",
+        REPO_ROOT / "docs" / "adr" / "0001-sibling-runtime-workspace-and-var-under-srv.md",
+        REPO_ROOT / "docs" / "HARDWARE.md",
+        REPO_ROOT / "docs" / "RUNBOOK.md",
+    ]
+    for doc in living_docs:
+        assert doc.is_file(), f"Missing living doc: {doc}"
+
+    arch = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    ops = (REPO_ROOT / "docs" / "OPERATIONS_FLOW.md").read_text(encoding="utf-8")
+    assert "```mermaid" in arch
+    assert "```mermaid" in ops
+
+    res = subprocess.run(
+        ["python3", str(CHECK_MD_LINKS_SCRIPT), "--repo", str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "0 ERROR" in res.stdout
+
+
+def test_dockerfile_compose_and_systemd_contracts() -> None:
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "FROM ${CUDA_IMAGE} AS runtime" in dockerfile
+    assert "FROM runtime AS sim" in dockerfile
+    assert "cv_bridge" not in dockerfile
+    assert "gradio" not in dockerfile
+    assert "/opt/venv/lib/python3.12/site-packages" in dockerfile
+
+    service = (REPO_ROOT / "tools" / "systemd" / "r550-ros2-console.service").read_text(encoding="utf-8")
+    assert "ROS_DOMAIN_ID=10" in service
+    assert "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST" in service
+    assert "R550_AUTOSTART_STACK=false" in service
+    assert "9443" in service
+    assert "WorkingDirectory=/srv/projects/var" in service
