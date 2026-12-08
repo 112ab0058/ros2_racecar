@@ -29,12 +29,12 @@ slam_toolbox:
     transform_publish_period: 0.02
     map_update_interval: 1.0
     resolution: 0.02
-    restamp_tf: false
+    restamp_tf: true
     min_laser_range: 0.12
     max_laser_range: 4.0
     inf_is_valid: false
     minimum_time_interval: 0.2
-    transform_timeout: 0.2
+    transform_timeout: 0.5
     tf_buffer_duration: 30.0
     stack_size_to_use: 40000000
     enable_interactive_mode: false

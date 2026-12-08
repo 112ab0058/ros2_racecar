@@ -410,3 +410,112 @@ def test_mission_launch_starts_node_and_supports_runtime_param_tuning():
         except ProcessLookupError:
             pass
         proc.wait(timeout=5)
+
+
+def test_mission_node_retries_transient_nav_abort_and_latches_after_max_consecutive():
+    from r550_mission.mission_node import MissionNode
+
+    rclpy.init(domain_id=99)
+    mission_node = None
+    helper = None
+    action_server = None
+    executor = None
+    try:
+        mission_node = MissionNode(
+            parameter_overrides=[
+                Parameter('status_rate_hz', Parameter.Type.DOUBLE, 20.0),
+                Parameter('reset_service_timeout_sec', Parameter.Type.DOUBLE, 0.2),
+                Parameter('max_consecutive_nav_aborts', Parameter.Type.INTEGER, 3),
+                Parameter('nav_abort_retry_delay_s', Parameter.Type.DOUBLE, 0.0),
+            ]
+        )
+        helper = rclpy.create_node('test_mission_abort_helper')
+        executor = SingleThreadedExecutor()
+        executor.add_node(mission_node)
+        executor.add_node(helper)
+
+        goal_count = 0
+        abort_goals = True
+
+        def on_execute(goal_handle):
+            nonlocal goal_count
+            goal_count += 1
+            if abort_goals:
+                goal_handle.abort()
+            else:
+                goal_handle.succeed()
+            return NavigateToPose.Result()
+
+        action_server = ActionServer(
+            helper,
+            NavigateToPose,
+            '/navigate_to_pose',
+            execute_callback=on_execute,
+            goal_callback=lambda _req: GoalResponse.ACCEPT,
+            cancel_callback=lambda _gh: CancelResponse.ACCEPT,
+        )
+
+        map_pub = helper.create_publisher(OccupancyGrid, '/map', 10)
+        tf_pub = helper.create_publisher(TFMessage, '/tf', 10)
+        safety_pub = helper.create_publisher(SafetyStatus, '/safety/status', 10)
+
+        statuses: list[MissionStatus] = []
+        helper.create_subscription(MissionStatus, '/mission/status', statuses.append, 10)
+
+        set_mode_cli = helper.create_client(SetMissionMode, '/mission/set_mode')
+        assert set_mode_cli.wait_for_service(timeout_sec=3.0)
+
+        grid_msg = _make_ros_track_grid()
+        grid_msg.header.stamp = helper.get_clock().now().to_msg()
+        map_pub.publish(grid_msg)
+        tf_pub.publish(_make_tf(helper.get_clock().now().to_msg(), -0.50, -0.50, 0.0))
+
+        safe_msg = SafetyStatus()
+        safe_msg.mode = 'AUTONOMOUS'
+        safe_msg.block_reason = 'NONE'
+        safe_msg.authorized = True
+        safety_pub.publish(safe_msg)
+
+        assert _spin_until(executor, lambda: len(statuses) >= 1)
+
+        req = SetMissionMode.Request()
+        req.mode = 'AUTONOMOUS'
+        req.target_laps = 1
+        req.direction = 'ccw'
+        req.visual_events_enabled = False
+        fut = set_mode_cli.call_async(req)
+        assert _spin_until(executor, fut.done)
+        assert fut.result().success is True
+
+        assert mission_node.get_parameter('max_consecutive_nav_aborts').value == 3
+
+        # Wait until 2 goals have aborted and a 3rd retry goal is dispatched, then let it succeed
+        assert _spin_until(executor, lambda: goal_count >= 2, timeout=4.0)
+        abort_goals = False
+        assert _spin_until(executor, lambda: goal_count >= 3, timeout=4.0)
+        assert statuses[-1].outer_mode == 'AUTONOMOUS'
+
+        # Wait one tick so the 3rd goal's SUCCEEDED result is processed and abort counter resets
+        _spin_until(executor, lambda: False, timeout=0.15)
+
+        # Now force exactly 3 consecutive aborts -> must latch ESTOP with NAV_ABORT
+        abort_goals = True
+        start_count = goal_count
+        assert _spin_until(
+            executor,
+            lambda: statuses[-1].outer_mode == 'ESTOP',
+            timeout=5.0,
+        )
+        assert statuses[-1].stop_reason == 'NAV_ABORT'
+        assert goal_count - start_count <= 3
+    finally:
+        if action_server is not None:
+            action_server.destroy()
+        if mission_node is not None:
+            mission_node.destroy_node()
+        if helper is not None:
+            helper.destroy_node()
+        if executor is not None:
+            executor.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
