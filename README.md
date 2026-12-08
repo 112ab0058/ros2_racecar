@@ -26,21 +26,63 @@ WHEELTEC R550 mini 阿克曼平台（Jetson Orin + C30D STM32 + LSLIDAR N10P + C
 
 ## 快速啟動
 
+> 原生 Jetson Orin 安裝、`systemd` 常駐服務（`:9443` **統一控制台**）與輪胎離地架空首測流程，請見 [`docs/RUNBOOK.md`](docs/RUNBOOK.md)。
+
+### 1. Docker 部署（實車 Orin 容器備援）
+
 ```bash
-# 1. 本地 sim 容器（含 Gazebo Harmonic + Ollama）
+# 1. 於 Orin 主機端更新原始碼倉庫（因容器內 repo 為唯讀掛載 :ro，無法在容器內執行 --pull）
+git -C /srv/projects/wro_r550-ros2-racecar pull --ff-only
+
+# 2. 在背景常駐啟動 r550-orin 容器（runtime 映像，掛載 /dev、host 網路與平行 ws/var）
+docker compose --profile orin up -d r550-orin
+
+# 3. 進入常駐容器 shell（entrypoint 會自動載入 ROS 2 Jazzy、/opt/venv 與既有 ws）
+docker exec -it r550-orin bash
+
+# 4. 於容器內抽取並編譯車載執行工作區至 /srv/projects/ws（自動排除 r550_sim）
+bash /srv/projects/wro_r550-ros2-racecar/tools/sync_and_build.sh
+source /srv/projects/ws/install/setup.bash
+
+# 5. 檢查 logind Linger、Wi-Fi 省電模式與 C30D/N10P/C70 硬體裝置是否被其他程序佔用
+python3 /srv/projects/wro_r550-ros2-racecar/tools/preflight.py --json
+
+# 6a. 建議方式：啟動 :9443 統一控制台（HTTPS/WSS），於網頁進行遙控授權與一鍵啟停 ROS 堆疊
+ros2 run r550_web web_console
+
+# 6b. 或直接由 CLI 啟動實車總成（預設 enable_commands:=false 鎖住馬達、launch_web:=false）
+ros2 launch r550_bringup real_stack.launch.py
+```
+
+* 若需啟用 VLM 旁路推論，可在容器內或主機端另啟常駐 `ollama serve`（`runtime` 映像已內建 Ollama）。
+* 結束時若要關閉背景常駐的 `r550-orin` 容器，於主機執行 `docker compose --profile orin down`。
+
+### 2. Docker 跑模擬（本地 Gazebo Harmonic + Ollama）
+
+```bash
+# 1. 建置本地模擬映像（首次或 Dockerfile 變更時執行）
+docker compose --profile sim build
+
+# 2. 在背景常駐啟動 Ollama 容器（供 r550_vlm 唯讀視覺語言旁路連線；設為 unless-stopped 常駐）
 docker compose --profile sim up -d ollama
+
+# 3. 啟動並進入一次性模擬容器（含 Gazebo Harmonic，工作目錄為 /srv/projects，退出後自動刪除該容器）
 docker compose --profile sim run --rm r550-sim
 
-# 2. 車載執行工作區抽取與建置
-bash tools/sync_and_build.sh --pull
+# 4. 於容器內抽取並編譯車載執行工作區（寫入命名卷 /srv/projects/ws，會自動排除 r550_sim）
+bash /srv/projects/wro_r550-ros2-racecar/tools/sync_and_build.sh --pull
+source /srv/projects/ws/install/setup.bash
 
-# 3. 系統與硬體佔用預檢
-python3 tools/preflight.py --json
+# 5. 額外將模擬專用套件 r550_sim 編譯至暫存 overlay（不污染原始碼倉庫與車載 ws）
+mkdir -p /tmp/sim_ws && colcon --log-base /tmp/sim_ws/log build --base-paths /srv/projects/wro_r550-ros2-racecar/src/r550_sim --build-base /tmp/sim_ws/build --install-base /tmp/sim_ws/install
+source /tmp/sim_ws/install/setup.bash
 
-# 4. 啟動實車 / 模擬總成（或由 :9443 統一控制台啟動）
-ros2 launch r550_bringup real_stack.launch.py
-ros2 launch r550_bringup sim_stack.launch.py headless:=true
+# 6. 啟動模擬總成（預設無頭模式；若要同時開啟 :9443 統一控制台請加上 launch_web:=true）
+ros2 launch r550_bringup sim_stack.launch.py headless:=true launch_web:=true
 ```
+
+* 需要觀看 Gazebo 3D 畫面時，將 `headless:=true` 改為 `headless:=false`（Compose 已掛載 X11 / WSLg 顯示介面）。
+* 結束模擬時先於執行 `ros2 launch` 的終端機按 `Ctrl+C`（或在 `:9443` 點「關閉全部節點」），再 `exit` 離開 `r550-sim` 容器；最後若要關閉背景常駐的 `r550-ollama` 容器，於主機執行 `docker compose --profile sim down`。
 
 ## 活文件導覽（受眾三分法）
 
