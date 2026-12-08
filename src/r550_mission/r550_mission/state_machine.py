@@ -1,0 +1,598 @@
+"""Pure-Python L4 Mission State Machine (zero rclpy dependency)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Sequence
+
+from .rolling_goal import (
+    RESOLVED_DIRECTIONS,
+    VALID_DIRECTIONS,
+    VISUAL_GREEN_LEFT,
+    VISUAL_NONE,
+    VISUAL_PARK_PINK,
+    VISUAL_RED_RIGHT,
+    OccupancyGridSnapshot,
+    Pose2D,
+    RollingGoal,
+    VisualTarget,
+    compute_rolling_goal,
+    detect_open_direction,
+    wrap_angle,
+)
+
+OUTER_IDLE = 'IDLE'
+OUTER_TELEOP = 'TELEOP'
+OUTER_AUTONOMOUS = 'AUTONOMOUS'
+OUTER_ESTOP = 'ESTOP'
+VALID_OUTER_MODES = frozenset({OUTER_IDLE, OUTER_TELEOP, OUTER_AUTONOMOUS, OUTER_ESTOP})
+
+INNER_NONE = 'NONE'
+INNER_START_INIT = 'START_INIT'
+INNER_CRUISE_LAP = 'CRUISE_LAP'
+INNER_PASS_RED_RIGHT = 'PASS_RED_RIGHT'
+INNER_PASS_GREEN_LEFT = 'PASS_GREEN_LEFT'
+INNER_PARK_PINK = 'PARK_PINK'
+INNER_FINISH_STOP = 'FINISH_STOP'
+
+NAV_IDLE = 'IDLE'
+NAV_ACTIVE = 'ACTIVE'
+NAV_SUCCEEDED = 'SUCCEEDED'
+NAV_ABORTED = 'ABORTED'
+NAV_CANCELED = 'CANCELED'
+
+FATAL_SAFETY_REASONS = frozenset(
+    {'ESTOP', 'LOW_VOLTAGE', 'FEEDBACK_TIMEOUT', 'NON_FINITE', 'RUN_TIME_OVER'}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SafetySnapshot:
+    """Latest Safety Gate status snapshot."""
+
+    mode: str
+    block_reason: str
+    authorized: bool
+    estop_latched: bool
+    low_voltage_tripped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DetectionItem:
+    """Single color detection decoupled from ROS r550_msgs/ColorDetection."""
+
+    color: str  # RED | GREEN | PINK
+    area: float
+    azimuth_rad: float
+    has_3d_point: bool = False
+    map_x: float = 0.0
+    map_y: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class StepOutput:
+    """Outputs emitted by one MissionStateMachine step."""
+
+    outer_mode: str
+    inner_state: str
+    direction: str
+    completed_laps: int
+    target_laps: int
+    stop_reason: str
+    safety_authorized: bool
+    visual_events_enabled: bool
+    request_reset_and_clear: bool
+    goal_to_send: RollingGoal | None
+    cancel_nav_goal: bool
+
+
+class MissionStateMachine:
+    """Deterministic L4 Mission State Machine for autonomous lap racing and visual hooks."""
+
+    def __init__(
+        self,
+        *,
+        lookahead_dist_m: float = 0.85,
+        wall_margin_m: float = 0.16,
+        goal_refresh_dist_m: float = 0.45,
+        goal_shift_threshold_m: float = 0.25,
+        goal_min_update_period_s: float = 0.35,
+        start_gate_radius_m: float = 0.30,
+        start_exit_radius_m: float = 0.45,
+        min_lap_distance_m: float = 2.4,
+        min_lap_angle_rad: float = 4.5,
+        finish_tolerance_m: float = 0.15,
+        visual_clear_timeout_s: float = 1.2,
+        visual_lateral_shift_m: float = 0.13,
+        min_visual_area: float = 0.0,
+        nav_stall_timeout_sec: float = 8.0,
+    ) -> None:
+        self.lookahead_dist_m = float(lookahead_dist_m)
+        self.wall_margin_m = float(wall_margin_m)
+        self.goal_refresh_dist_m = float(goal_refresh_dist_m)
+        self.goal_shift_threshold_m = float(goal_shift_threshold_m)
+        self.goal_min_update_period_s = float(goal_min_update_period_s)
+        self.start_gate_radius_m = float(start_gate_radius_m)
+        self.start_exit_radius_m = float(start_exit_radius_m)
+        self.min_lap_distance_m = float(min_lap_distance_m)
+        self.min_lap_angle_rad = float(min_lap_angle_rad)
+        self.finish_tolerance_m = float(finish_tolerance_m)
+        self.visual_clear_timeout_s = float(visual_clear_timeout_s)
+        self.visual_lateral_shift_m = float(visual_lateral_shift_m)
+        self.min_visual_area = float(min_visual_area)
+        self.nav_stall_timeout_sec = float(nav_stall_timeout_sec)
+
+        self.outer_mode = OUTER_IDLE
+        self.inner_state = INNER_NONE
+        self.requested_direction = 'auto'
+        self.resolved_direction = 'auto'
+        self.target_laps = 0
+        self.completed_laps = 0
+        self.stop_reason = ''
+        self.visual_events_enabled = False
+        self.safety_authorized = False
+
+        self.start_gate: Pose2D | None = None
+        self._prev_pose: Pose2D | None = None
+        self._lap_distance_m = 0.0
+        self._lap_yaw_rad = 0.0
+        self._left_start_gate = False
+
+        self._reset_requested = False
+        self._pending_cancel = False
+        self._active_goal: RollingGoal | None = None
+        self._last_goal_sent_time: float | None = None
+
+        self._visual_target: VisualTarget | None = None
+        self._visual_last_seen: float | None = None
+
+        self._last_progress_pose: Pose2D | None = None
+        self._last_progress_time: float | None = None
+
+    def update_config(
+        self,
+        *,
+        target_laps: int | None = None,
+        direction: str | None = None,
+        lookahead_dist_m: float | None = None,
+        wall_margin_m: float | None = None,
+        visual_events_enabled: bool | None = None,
+    ) -> None:
+        """Update tunable mission parameters from ROS Parameter Service."""
+        if target_laps is not None:
+            self.target_laps = max(0, int(target_laps))
+        if direction is not None:
+            norm = direction.strip().lower()
+            if norm not in VALID_DIRECTIONS:
+                raise ValueError(f'Invalid direction {direction!r}')
+            self.requested_direction = norm
+            if norm in RESOLVED_DIRECTIONS:
+                self.resolved_direction = norm
+        if lookahead_dist_m is not None and lookahead_dist_m > 0.1:
+            self.lookahead_dist_m = float(lookahead_dist_m)
+        if wall_margin_m is not None and wall_margin_m >= 0.05:
+            self.wall_margin_m = float(wall_margin_m)
+        if visual_events_enabled is not None:
+            self.visual_events_enabled = bool(visual_events_enabled)
+
+    def set_mode(
+        self,
+        mode: str,
+        *,
+        target_laps: int | None = None,
+        direction: str | None = None,
+        visual_events_enabled: bool | None = None,
+        safety: SafetySnapshot | None = None,
+    ) -> tuple[bool, str]:
+        """Handle /mission/set_mode request."""
+        norm_mode = mode.strip().upper()
+        if norm_mode not in VALID_OUTER_MODES:
+            return False, f'Invalid mode: {mode!r}'
+
+        if direction is not None:
+            norm_dir = direction.strip().lower()
+            if norm_dir not in VALID_DIRECTIONS:
+                return False, f'Invalid direction: {direction!r}'
+        else:
+            norm_dir = self.requested_direction
+
+        if norm_mode == OUTER_ESTOP:
+            self._latch_estop('OPERATOR_ESTOP')
+            return True, 'ESTOP latched'
+
+        if self.outer_mode == OUTER_ESTOP:
+            return False, 'ESTOP latched; call reset_estop first'
+
+        if norm_mode == OUTER_IDLE:
+            if self.outer_mode == OUTER_AUTONOMOUS:
+                self._pending_cancel = True
+            self.outer_mode = OUTER_IDLE
+            self.inner_state = INNER_NONE
+            self.stop_reason = 'OPERATOR_STOP' if self.stop_reason == '' else self.stop_reason
+            self._active_goal = None
+            return True, 'Mode set to IDLE'
+
+        if norm_mode == OUTER_TELEOP:
+            if self.outer_mode == OUTER_AUTONOMOUS:
+                self._pending_cancel = True
+            self.outer_mode = OUTER_TELEOP
+            self.inner_state = INNER_NONE
+            self.stop_reason = ''
+            self._active_goal = None
+            return True, 'Mode set to TELEOP'
+
+        # OUTER_AUTONOMOUS
+        if safety is not None and self._safety_fault_reason(safety) is not None:
+            reason = self._safety_fault_reason(safety) or 'ESTOP'
+            self._latch_estop(reason)
+            return False, f'Cannot start AUTONOMOUS during safety fault: {reason}'
+
+        self.outer_mode = OUTER_AUTONOMOUS
+        self.inner_state = INNER_START_INIT
+        if target_laps is not None:
+            self.target_laps = max(0, int(target_laps))
+        self.requested_direction = norm_dir
+        self.resolved_direction = norm_dir
+        if visual_events_enabled is not None:
+            self.visual_events_enabled = bool(visual_events_enabled)
+
+        self.completed_laps = 0
+        self.stop_reason = ''
+        self.start_gate = None
+        self._prev_pose = None
+        self._lap_distance_m = 0.0
+        self._lap_yaw_rad = 0.0
+        self._left_start_gate = False
+        self._reset_requested = False
+        self._pending_cancel = False
+        self._active_goal = None
+        self._last_goal_sent_time = None
+        self._visual_target = None
+        self._visual_last_seen = None
+        self._last_progress_pose = None
+        self._last_progress_time = None
+        return True, 'Mode set to AUTONOMOUS (START_INIT)'
+
+    def reset_estop(self, safety: SafetySnapshot | None = None) -> tuple[bool, str]:
+        """Clear latched ESTOP and transition to IDLE if safety hardware is clear."""
+        if safety is not None and (safety.estop_latched or safety.mode == OUTER_ESTOP):
+            return False, 'Safety Gate ESTOP still latched; reset /safety/reset_estop first'
+        was_estop = self.outer_mode == OUTER_ESTOP
+        self.outer_mode = OUTER_IDLE
+        self.inner_state = INNER_NONE
+        self.stop_reason = ''
+        self._active_goal = None
+        self._pending_cancel = False
+        return True, 'Mission ESTOP cleared; mode is IDLE' if was_estop else 'Mode is IDLE'
+
+    def step(
+        self,
+        now: float,
+        *,
+        grid: OccupancyGridSnapshot | None,
+        pose: Pose2D | None,
+        safety: SafetySnapshot | None,
+        detections: Sequence[DetectionItem],
+        nav_state: str,
+        reset_done: bool,
+    ) -> StepOutput:
+        """Advance state machine by one evaluation cycle."""
+        self.safety_authorized = bool(safety.authorized) if safety is not None else False
+        cancel_goal = self._pending_cancel
+        self._pending_cancel = False
+
+        if safety is not None and (safety.estop_latched or safety.mode == OUTER_ESTOP):
+            if self.outer_mode != OUTER_ESTOP:
+                cancel_goal = cancel_goal or (self.outer_mode == OUTER_AUTONOMOUS)
+                self._latch_estop(safety.block_reason or 'ESTOP')
+            return self._output(cancel_nav_goal=cancel_goal)
+
+        if self.outer_mode != OUTER_AUTONOMOUS:
+            return self._output(cancel_nav_goal=cancel_goal)
+
+        # Safety fault during AUTONOMOUS
+        if safety is not None:
+            fault = self._safety_fault_reason(safety)
+            if fault is not None:
+                self._latch_estop(fault)
+                return self._output(cancel_nav_goal=True)
+
+        # START_INIT: reset map/costmap once, wait for map + pose, resolve direction
+        if self.inner_state == INNER_START_INIT:
+            req_reset = False
+            if not self._reset_requested:
+                self._reset_requested = True
+                req_reset = True
+            if not reset_done or grid is None or pose is None:
+                return self._output(request_reset_and_clear=req_reset, cancel_nav_goal=cancel_goal)
+
+            self.resolved_direction = detect_open_direction(
+                grid, pose, requested=self.requested_direction
+            )
+            self.start_gate = pose
+            self._prev_pose = pose
+            self._last_progress_pose = pose
+            self._last_progress_time = now
+            self.inner_state = INNER_CRUISE_LAP
+            goal = self._compute_goal(grid, pose, None)
+            if goal is not None:
+                self._active_goal = goal
+                self._last_goal_sent_time = now
+            return self._output(
+                request_reset_and_clear=req_reset,
+                goal_to_send=goal,
+                cancel_nav_goal=cancel_goal,
+            )
+
+        # Active navigation fault checks (abort / stall)
+        if nav_state == NAV_ABORTED:
+            self._latch_estop('NAV_ABORT')
+            return self._output(cancel_nav_goal=True)
+
+        if pose is not None and self._is_nav_stalled(now, pose):
+            self._latch_estop('NAV_STALL')
+            return self._output(cancel_nav_goal=True)
+
+        if pose is None or grid is None:
+            return self._output(cancel_nav_goal=cancel_goal)
+
+        # FINISH_STOP: converge to start gate and finish cleanly
+        if self.inner_state == INNER_FINISH_STOP:
+            if self.start_gate is not None:
+                dist_gate = math.hypot(pose.x - self.start_gate.x, pose.y - self.start_gate.y)
+                if dist_gate <= self.finish_tolerance_m or nav_state == NAV_SUCCEEDED:
+                    self._complete_mission()
+                    return self._output(cancel_nav_goal=cancel_goal)
+            return self._output(cancel_nav_goal=cancel_goal)
+
+        # PARK_PINK: drive into pink zone and complete mission on arrival
+        if self.inner_state == INNER_PARK_PINK:
+            if nav_state == NAV_SUCCEEDED or (
+                self._active_goal is not None
+                and math.hypot(pose.x - self._active_goal.x, pose.y - self._active_goal.y)
+                <= self.finish_tolerance_m
+            ):
+                self._complete_mission()
+                return self._output(cancel_nav_goal=cancel_goal)
+            goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=False)
+            return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
+
+        # Lap progress tracking during CRUISE_LAP / PASS_RED_RIGHT / PASS_GREEN_LEFT
+        if self._update_lap_progress(pose):
+            if self.target_laps > 0 and self.completed_laps >= self.target_laps:
+                self.inner_state = INNER_FINISH_STOP
+                self._visual_target = None
+                gate = self.start_gate or pose
+                dist_gate = math.hypot(pose.x - gate.x, pose.y - gate.y)
+                if dist_gate <= self.finish_tolerance_m:
+                    self._complete_mission()
+                    return self._output(cancel_nav_goal=cancel_goal)
+                finish_goal = RollingGoal(
+                    x=gate.x,
+                    y=gate.y,
+                    yaw=gate.yaw,
+                    clearance_m=0.25,
+                    path_length_m=dist_gate,
+                )
+                self._active_goal = finish_goal
+                self._last_goal_sent_time = now
+                return self._output(goal_to_send=finish_goal, cancel_nav_goal=cancel_goal)
+
+        # Visual event hook evaluation
+        visual_changed = self._update_visual_state(now, detections)
+        if self.inner_state == INNER_PARK_PINK:
+            goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=True)
+            return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
+
+        goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=visual_changed)
+        return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
+
+    def _safety_fault_reason(self, safety: SafetySnapshot) -> str | None:
+        if safety.estop_latched or safety.mode == OUTER_ESTOP:
+            return safety.block_reason or 'ESTOP'
+        if safety.low_voltage_tripped:
+            return 'LOW_VOLTAGE'
+        if safety.block_reason in FATAL_SAFETY_REASONS:
+            return safety.block_reason
+        return None
+
+    def _latch_estop(self, reason: str) -> None:
+        self.outer_mode = OUTER_ESTOP
+        self.inner_state = INNER_NONE
+        self.stop_reason = reason
+        self._active_goal = None
+
+    def _complete_mission(self) -> None:
+        self.outer_mode = OUTER_IDLE
+        self.inner_state = INNER_NONE
+        self.stop_reason = 'COMPLETED'
+        self._active_goal = None
+        self._visual_target = None
+
+    def _is_nav_stalled(self, now: float, pose: Pose2D) -> bool:
+        if self._last_progress_pose is None or self._last_progress_time is None:
+            self._last_progress_pose = pose
+            self._last_progress_time = now
+            return False
+        moved = math.hypot(
+            pose.x - self._last_progress_pose.x, pose.y - self._last_progress_pose.y
+        )
+        turned = abs(wrap_angle(pose.yaw - self._last_progress_pose.yaw))
+        if moved >= 0.03 or turned >= 0.05:
+            self._last_progress_pose = pose
+            self._last_progress_time = now
+            return False
+        if self._active_goal is None:
+            return False
+        return (now - self._last_progress_time) > self.nav_stall_timeout_sec
+
+    def _update_lap_progress(self, pose: Pose2D) -> bool:
+        if self.start_gate is None:
+            self.start_gate = pose
+            self._prev_pose = pose
+            return False
+
+        if self._prev_pose is not None:
+            self._lap_distance_m += math.hypot(
+                pose.x - self._prev_pose.x, pose.y - self._prev_pose.y
+            )
+            self._lap_yaw_rad += wrap_angle(pose.yaw - self._prev_pose.yaw)
+        self._prev_pose = pose
+
+        dist_to_start = math.hypot(pose.x - self.start_gate.x, pose.y - self.start_gate.y)
+        if dist_to_start >= self.start_exit_radius_m:
+            self._left_start_gate = True
+
+        if (
+            self._left_start_gate
+            and self._lap_distance_m >= self.min_lap_distance_m
+            and abs(self._lap_yaw_rad) >= self.min_lap_angle_rad
+            and dist_to_start <= self.start_gate_radius_m
+        ):
+            self.completed_laps += 1
+            self._lap_distance_m = 0.0
+            self._lap_yaw_rad = 0.0
+            self._left_start_gate = False
+            return True
+        return False
+
+    def _select_detection(
+        self, detections: Sequence[DetectionItem], allowed: frozenset[str]
+    ) -> DetectionItem | None:
+        best: DetectionItem | None = None
+        for det in detections:
+            color = det.color.strip().upper()
+            if color not in allowed:
+                continue
+            if det.area <= self.min_visual_area and not det.has_3d_point:
+                continue
+            if best is None or det.area > best.area:
+                best = det
+        return best
+
+    def _update_visual_state(self, now: float, detections: Sequence[DetectionItem]) -> bool:
+        if not self.visual_events_enabled:
+            if self.inner_state in (INNER_PASS_RED_RIGHT, INNER_PASS_GREEN_LEFT):
+                self.inner_state = INNER_CRUISE_LAP
+                self._visual_target = None
+                return True
+            return False
+
+        on_final_lap = self.target_laps > 0 and self.completed_laps >= max(0, self.target_laps - 1)
+        if on_final_lap:
+            pink = self._select_detection(detections, frozenset({'PINK'}))
+            if pink is not None:
+                self.inner_state = INNER_PARK_PINK
+                self._visual_target = VisualTarget(
+                    mode=VISUAL_PARK_PINK,
+                    azimuth_rad=pink.azimuth_rad,
+                    has_3d_point=pink.has_3d_point,
+                    map_x=pink.map_x,
+                    map_y=pink.map_y,
+                    lateral_shift_m=self.visual_lateral_shift_m,
+                )
+                self._visual_last_seen = now
+                return True
+
+        det = self._select_detection(detections, frozenset({'RED', 'GREEN'}))
+        if det is not None:
+            color = det.color.strip().upper()
+            next_state = INNER_PASS_RED_RIGHT if color == 'RED' else INNER_PASS_GREEN_LEFT
+            mode = VISUAL_RED_RIGHT if color == 'RED' else VISUAL_GREEN_LEFT
+            changed = self.inner_state != next_state
+            self.inner_state = next_state
+            self._visual_target = VisualTarget(
+                mode=mode,
+                azimuth_rad=det.azimuth_rad,
+                has_3d_point=det.has_3d_point,
+                map_x=det.map_x,
+                map_y=det.map_y,
+                lateral_shift_m=self.visual_lateral_shift_m,
+            )
+            self._visual_last_seen = now
+            return changed
+
+        if self.inner_state in (INNER_PASS_RED_RIGHT, INNER_PASS_GREEN_LEFT):
+            if (
+                self._visual_last_seen is not None
+                and (now - self._visual_last_seen) >= self.visual_clear_timeout_s
+            ):
+                self.inner_state = INNER_CRUISE_LAP
+                self._visual_target = None
+                self._visual_last_seen = None
+                return True
+
+        return False
+
+    def _compute_goal(
+        self,
+        grid: OccupancyGridSnapshot,
+        pose: Pose2D,
+        visual_target: VisualTarget | None,
+    ) -> RollingGoal | None:
+        return compute_rolling_goal(
+            grid,
+            pose,
+            direction=self.resolved_direction,
+            lookahead_m=self.lookahead_dist_m,
+            wall_margin_m=self.wall_margin_m,
+            visual_offset=visual_target,
+        )
+
+    def _maybe_refresh_goal(
+        self,
+        now: float,
+        grid: OccupancyGridSnapshot,
+        pose: Pose2D,
+        nav_state: str,
+        *,
+        force: bool,
+    ) -> RollingGoal | None:
+        candidate = self._compute_goal(grid, pose, self._visual_target)
+        if candidate is None:
+            return None
+
+        should_send = force or self._active_goal is None or nav_state == NAV_SUCCEEDED
+        if not should_send and self._active_goal is not None:
+            dist_to_active = math.hypot(
+                pose.x - self._active_goal.x, pose.y - self._active_goal.y
+            )
+            if dist_to_active < self.goal_refresh_dist_m:
+                should_send = True
+            elif (
+                self._last_goal_sent_time is None
+                or (now - self._last_goal_sent_time) >= self.goal_min_update_period_s
+            ):
+                goal_shift = math.hypot(
+                    candidate.x - self._active_goal.x, candidate.y - self._active_goal.y
+                )
+                if goal_shift >= self.goal_shift_threshold_m:
+                    should_send = True
+
+        if should_send:
+            self._active_goal = candidate
+            self._last_goal_sent_time = now
+            return candidate
+        return None
+
+    def _output(
+        self,
+        *,
+        request_reset_and_clear: bool = False,
+        goal_to_send: RollingGoal | None = None,
+        cancel_nav_goal: bool = False,
+    ) -> StepOutput:
+        return StepOutput(
+            outer_mode=self.outer_mode,
+            inner_state=self.inner_state,
+            direction=self.resolved_direction,
+            completed_laps=self.completed_laps,
+            target_laps=self.target_laps,
+            stop_reason=self.stop_reason,
+            safety_authorized=self.safety_authorized,
+            visual_events_enabled=self.visual_events_enabled,
+            request_reset_and_clear=request_reset_and_clear,
+            goal_to_send=goal_to_send,
+            cancel_nav_goal=cancel_nav_goal,
+        )
