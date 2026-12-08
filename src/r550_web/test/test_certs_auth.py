@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 import socket
@@ -158,3 +159,31 @@ def test_token_generation_permissions_constant_time_and_allowlist(tmp_path: Path
     redacted = redact_token(f"GET /?k={tok} Bearer {tok}", tok)
     assert tok not in redacted
     assert "[REDACTED]" in redacted
+
+
+def test_make_server_cert_and_refresh_avoid_cross_device_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cert_dir = tmp_path / "certs"
+    real_replace = os.replace
+
+    def _no_cross_device_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        if Path(src).parent.parent != Path(dst).parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _no_cross_device_replace)
+
+    crt, key = make_server_cert(cert_dir, ["127.0.0.1"], names=("localhost",))
+    assert crt.is_file() and key.is_file()
+
+    ips = ["127.0.0.1", "10.0.0.8"]
+    mgr = CertManager(
+        cert_dir,
+        dns_names=("localhost",),
+        address_provider=lambda: list(ips),
+    )
+    ips[:] = ["127.0.0.1", "10.0.0.9"]
+    assert mgr.refresh_if_changed() is True
+    assert "IP Address:10.0.0.9" in _x509_text(mgr.server_crt)
+
