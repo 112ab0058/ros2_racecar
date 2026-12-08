@@ -347,6 +347,10 @@ class MissionStateMachine:
             self._consecutive_nav_aborts = 0
             self._abort_retry_at = None
 
+        if self.inner_state == INNER_FINISH_STOP and nav_state == NAV_ABORTED:
+            self._complete_mission()
+            return self._output(cancel_nav_goal=True)
+
         if pose is not None and self._is_nav_stalled(now, pose, nav_state=nav_state):
             self._latch_estop('NAV_STALL')
             return self._output(cancel_nav_goal=True)
@@ -471,7 +475,8 @@ class MissionStateMachine:
         sin_y = math.sin(pose.yaw)
         fwd = dx * cos_y + dy * sin_y
         lat = -dx * sin_y + dy * cos_y
-        return fwd >= 0.15 and abs(lat) <= 0.20
+        heading_err = abs(wrap_angle(gate.yaw - pose.yaw))
+        return 0.15 <= fwd <= 0.55 and abs(lat) <= 0.18 and heading_err <= 0.50
 
     def _is_nav_stalled(self, now: float, pose: Pose2D, *, nav_state: str = NAV_ACTIVE) -> bool:
         if self._last_progress_pose is None or self._last_progress_time is None:
