@@ -505,3 +505,51 @@ def test_dockerfile_compose_and_systemd_contracts() -> None:
     assert "R550_AUTOSTART_STACK=false" in service
     assert "9443" in service
     assert "WorkingDirectory=/srv/projects/var" in service
+
+
+def test_sync_and_build_runs_colcon_build() -> None:
+    assert shutil.which("colcon") is not None, "Run tests inside r550-ros2:sim so colcon is available"
+    with tempfile.TemporaryDirectory(prefix="r550_verify_") as tmp:
+        base = Path(tmp)
+        repo = base / "wro_r550-ros2-racecar"
+        (repo / "tools").mkdir(parents=True)
+        (repo / "tools" / "runtime_packages.txt").write_text("r550_msgs\n", encoding="utf-8")
+        shutil.copy2(SYNC_SCRIPT, repo / "tools" / "sync_and_build.sh")
+        shutil.copy2(REPO_ROOT / "tools" / "workspace_ops.py", repo / "tools" / "workspace_ops.py")
+
+        pkg_dir = repo / "src" / "r550_msgs"
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "package.xml").write_text(
+            '<?xml version="1.0"?>\n'
+            '<package format="3">\n'
+            '  <name>r550_msgs</name>\n'
+            '  <version>0.1.0</version>\n'
+            '  <description>Test pkg</description>\n'
+            '  <maintainer email="test@example.com">Test</maintainer>\n'
+            '  <license>Apache-2.0</license>\n'
+            '  <buildtool_depend>ament_cmake</buildtool_depend>\n'
+            '  <export><build_type>ament_cmake</build_type></export>\n'
+            '</package>\n',
+            encoding="utf-8",
+        )
+        (pkg_dir / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.8)\n"
+            "project(r550_msgs)\n"
+            "find_package(ament_cmake REQUIRED)\n"
+            "ament_package()\n",
+            encoding="utf-8",
+        )
+        _git(repo, "init", "-b", "main")
+        _git(repo, "config", "user.email", "test@example.com")
+        _git(repo, "config", "user.name", "R550 Test")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "add dummy ament_cmake pkg")
+
+        ws = base / "ws"
+        var = base / "var"
+        res = _run_sync(repo, ws, var)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert (ws / "install" / "r550_msgs" / "share" / "r550_msgs" / "package.xml").is_file()
+        info = json.loads((ws / "BUILD_INFO.json").read_text(encoding="utf-8"))
+        assert info["stage_only"] is False
+        assert info["packages"] == ["r550_msgs"]
