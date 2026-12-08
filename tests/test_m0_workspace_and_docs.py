@@ -14,6 +14,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SYNC_SCRIPT = REPO_ROOT / "tools" / "sync_and_build.sh"
 RUNTIME_PKGS_FILE = REPO_ROOT / "tools" / "runtime_packages.txt"
+PREFLIGHT_SCRIPT = REPO_ROOT / "tools" / "preflight.py"
 
 EXPECTED_RUNTIME_PKGS = [
     "r550_msgs",
@@ -285,3 +286,153 @@ def test_pull_fast_forwards_and_reexecs_latest_script() -> None:
         assert (ws / "src" / "r550_msgs" / "pulled_marker.txt").read_text(encoding="utf-8") == "from_remote\n"
         info = json.loads((ws / "BUILD_INFO.json").read_text(encoding="utf-8"))
         assert info["commit"] == expected_sha
+
+
+def _make_fake_sys_tools(bin_dir: Path, linger_out: str, iw_out: str, iface: str = "wlan0") -> tuple[Path, Path]:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    loginctl = bin_dir / "loginctl"
+    loginctl.write_text(f"#!/usr/bin/env bash\necho '{linger_out}'\n", encoding="utf-8")
+    loginctl.chmod(0o755)
+
+    iw = bin_dir / "iw"
+    iw.write_text(f"#!/usr/bin/env bash\necho '{iw_out}'\n", encoding="utf-8")
+    iw.chmod(0o755)
+
+    sys_net = bin_dir.parent / "sys_net"
+    (sys_net / iface / "wireless").mkdir(parents=True)
+    return bin_dir, sys_net
+
+
+def test_preflight_passes_when_linger_yes_wifi_off_and_devices_free() -> None:
+    with tempfile.TemporaryDirectory(prefix="r550_verify_") as tmp:
+        base = Path(tmp)
+        bin_dir, sys_net = _make_fake_sys_tools(base / "bin", "Linger=yes", "Power save: off")
+        dev_a = base / "dev_c30d"
+        dev_b = base / "dev_n10p"
+        dev_a.write_text("", encoding="utf-8")
+        dev_b.write_text("", encoding="utf-8")
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        res = subprocess.run(
+            [
+                "python3",
+                str(PREFLIGHT_SCRIPT),
+                "--json",
+                "--user",
+                "user2",
+                "--sys-class-net",
+                str(sys_net),
+                "--device",
+                str(dev_a),
+                "--device",
+                str(dev_b),
+                "--require-devices",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, res.stderr
+        data = json.loads(res.stdout)
+        assert data["ok"] is True
+        assert data["linger"]["ok"] is True
+        assert data["wifi_power_save"]["ok"] is True
+        assert data["devices"]["ok"] is True
+        assert all(not d["occupied_by"] for d in data["devices"]["items"])
+
+
+def test_preflight_detects_real_open_fd_collision() -> None:
+    with tempfile.TemporaryDirectory(prefix="r550_verify_") as tmp:
+        base = Path(tmp)
+        bin_dir, sys_net = _make_fake_sys_tools(base / "bin", "Linger=yes", "Power save: off")
+        dev_c30d = base / "fake_ttyACM0"
+        dev_c30d.write_text("", encoding="utf-8")
+        dev_link = base / "usb-WCH.CN_USB_Single_Serial_0002-if00"
+        dev_link.symlink_to(dev_c30d)
+
+        # Hold the device file open in an external child process (real /proc/<pid>/fd)
+        holder = subprocess.Popen(
+            [
+                "python3",
+                "-c",
+                "import sys, time; f = open(sys.argv[1], 'r+b'); print('READY', flush=True); time.sleep(30)",
+                str(dev_c30d),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert holder.stdout is not None
+            assert holder.stdout.readline().strip() == "READY"
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(PREFLIGHT_SCRIPT),
+                    "--json",
+                    "--user",
+                    "user2",
+                    "--sys-class-net",
+                    str(sys_net),
+                    "--device",
+                    str(dev_link),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            assert res.returncode != 0
+            data = json.loads(res.stdout)
+            assert data["ok"] is False
+            assert data["devices"]["ok"] is False
+            holders = data["devices"]["items"][0]["occupied_by"]
+            assert any(h["pid"] == holder.pid for h in holders)
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+
+
+def test_preflight_detects_linger_no_wifi_powersave_on_and_synthetic_proc() -> None:
+    with tempfile.TemporaryDirectory(prefix="r550_verify_") as tmp:
+        base = Path(tmp)
+        bin_dir, sys_net = _make_fake_sys_tools(base / "bin", "Linger=no", "Power save: on")
+        dev = base / "video0"
+        dev.write_text("", encoding="utf-8")
+
+        # Synthetic /proc tree
+        proc_root = base / "proc"
+        (proc_root / "4242" / "fd").mkdir(parents=True)
+        (proc_root / "4242" / "comm").write_text("other_cam_app\n", encoding="utf-8")
+        (proc_root / "4242" / "fd" / "7").symlink_to(dev)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        res = subprocess.run(
+            [
+                "python3",
+                str(PREFLIGHT_SCRIPT),
+                "--json",
+                "--user",
+                "user2",
+                "--proc-root",
+                str(proc_root),
+                "--sys-class-net",
+                str(sys_net),
+                "--device",
+                str(dev),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode != 0
+        data = json.loads(res.stdout)
+        assert data["ok"] is False
+        assert data["linger"]["ok"] is False
+        assert data["wifi_power_save"]["ok"] is False
+        assert data["devices"]["ok"] is False
+        assert data["devices"]["items"][0]["occupied_by"][0]["pid"] == 4242
+        assert data["devices"]["items"][0]["occupied_by"][0]["command"] == "other_cam_app"
