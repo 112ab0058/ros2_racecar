@@ -1,0 +1,5 @@
+# Explicitly reset a latched ESTOP state on Safety Gate / Mission State Machine.
+string reason
+---
+bool success
+string message

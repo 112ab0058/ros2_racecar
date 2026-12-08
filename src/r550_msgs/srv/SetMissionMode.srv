@@ -1,0 +1,10 @@
+# Request Mission State Machine mode transition and lap parameters.
+# mode: IDLE | TELEOP | AUTONOMOUS | ESTOP
+string mode
+int32 target_laps
+# direction: auto | ccw | cw
+string direction
+bool visual_events_enabled
+---
+bool success
+string message
