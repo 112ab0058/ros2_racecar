@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>R550 統一控制台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <button id="estop-btn" class="estop-btn" type="button">E-STOP 急停</button>
+      <div id="mode-banner" class="mode-banner mode-idle">
+        <div class="mode-main">
+          <span id="banner-mode">IDLE</span>
+          <span id="banner-sub" class="banner-sub">待命</span>
+        </div>
+        <div id="banner-reason" class="banner-reason"></div>
+      </div>
+      <button id="reset-estop-btn" class="btn btn-warn" type="button" hidden>解除急停</button>
+    </div>
+    <div class="chips-row">
+      <span id="chip-batt" class="chip">電池 <b>-- V</b></span>
+      <span id="chip-rtt" class="chip">延遲 <b>-- ms</b></span>
+      <span id="chip-vel" class="chip">速度 <b>0.00 / 0.00</b></span>
+      <span id="chip-stack" class="chip">堆疊 <b>停止</b></span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="teleop" type="button">遙控 &amp; 堆疊</button>
+      <button class="tab-btn" data-tab="mission" type="button">任務 &amp; 地圖</button>
+      <button class="tab-btn" data-tab="settings" type="button">參數設定</button>
+      <button class="tab-btn" data-tab="vlm" type="button">VLM 旁路</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section id="tab-teleop" class="tab-panel active"></section>
+    <section id="tab-mission" class="tab-panel"></section>
+    <section id="tab-settings" class="tab-panel"></section>
+    <section id="tab-vlm" class="tab-panel"></section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
