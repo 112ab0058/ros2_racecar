@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -125,11 +127,11 @@ def test_frontend_static_assets_and_rest_lifecycle(tmp_path: Path) -> None:
         assert "playback" in audio_js
 
         vlm_js = httpx.get(f"{base}/static/vlm.js?k={token}", verify=ca_ctx, timeout=2.0).text
-        assert "Chinese - Traditional Chinese" in vlm_js
-        assert "Swahili" in vlm_js
-        import re
+        vlm_block = vlm_js.split("export const VLM_LANGUAGES = [", 1)[1].split("];", 1)[0]
+        assert "Chinese - Traditional Chinese" in vlm_block
+        assert "Swahili" in vlm_block
 
-        lang_entries = re.findall(r'\["[^"]+",\s*"[^"]+"\]', vlm_js)
+        lang_entries = re.findall(r'\["[^"]+",\s*"[^"]+"\]', vlm_block)
         assert len(lang_entries) == 119
 
         # REST preflight + stack start/stop lifecycle
@@ -168,3 +170,14 @@ def test_web_launch_file_generates_description() -> None:
     ld = mod.generate_launch_description()
     assert ld is not None
     assert len(ld.entities) >= 1
+
+
+def test_web_console_cli_help() -> None:
+    res = subprocess.run(
+        [sys.executable, "-m", "r550_web.server", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+    )
+    assert res.returncode == 0
+    assert "R550 Unified Web Console" in res.stdout

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import itertools
@@ -569,16 +570,46 @@ def create_app(
     return app
 
 
+def _parse_args(args: list[str] | None = None) -> tuple[argparse.Namespace, list[str]]:
+    parser = argparse.ArgumentParser(
+        prog="web_console",
+        description="R550 Unified Web Console (:9443)",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("R550_WEB_HOST", "0.0.0.0"),
+        help="Bind host address (default: R550_WEB_HOST or 0.0.0.0)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("R550_WEB_PORT", "9443")),
+        help="HTTPS/WSS listen port (default: R550_WEB_PORT or 9443)",
+    )
+    parser.add_argument(
+        "--var-dir",
+        default=os.environ.get("R550_VAR_DIR", "/srv/projects/var"),
+        help="Persistent runtime var directory (default: R550_VAR_DIR or /srv/projects/var)",
+    )
+    parser.add_argument(
+        "--ws-dir",
+        default=os.environ.get("R550_WS_DIR", "/srv/projects/ws"),
+        help="Sibling runtime workspace directory (default: R550_WS_DIR or /srv/projects/ws)",
+    )
+    return parser.parse_known_args(args)
+
+
 def main(args: list[str] | None = None) -> int:
     """Entry point for `ros2 run r550_web web_console`."""
+    parsed, ros_args = _parse_args(args)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    port = int(os.environ.get("R550_WEB_PORT", "9443"))
-    host = os.environ.get("R550_WEB_HOST", "0.0.0.0")
-    var_dir = Path(os.environ.get("R550_VAR_DIR", "/srv/projects/var"))
-    ws_dir = Path(os.environ.get("R550_WS_DIR", "/srv/projects/ws"))
+    port = int(parsed.port)
+    host = str(parsed.host)
+    var_dir = Path(parsed.var_dir)
+    ws_dir = Path(parsed.ws_dir)
 
     certs_dir = var_dir / "certs"
     token = ensure_token(certs_dir)
@@ -587,7 +618,7 @@ def main(args: list[str] | None = None) -> int:
     stack_manager = StackManager(ws_dir=ws_dir, var_dir=var_dir)
     schema_registry = SchemaRegistry(var_dir=var_dir)
 
-    rclpy.init(args=args)
+    rclpy.init(args=ros_args)
     ros_bridge = RosBridge()
     ros_bridge.start_spinner()
 

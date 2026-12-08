@@ -177,6 +177,14 @@ export function initVlmTab(container, ctx) {
     selectedLang = langSelect.value;
   });
 
+  function escHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function renderHistory(items) {
     if (!items || !items.length) {
       listEl.innerHTML = '<div class="mono">尚無推論紀錄</div>';
@@ -186,10 +194,10 @@ export function initVlmTab(container, ctx) {
       .map(
         (it) => `
         <div class="vlm-item">
-          ${it.image_b64 ? `<img src="${it.image_b64}" alt="vlm" />` : ""}
+          ${it.image_b64 ? `<img src="${escHtml(it.image_b64)}" alt="vlm" />` : ""}
           <div>
-            <div class="mono">${it.model || "?"} · ${it.latency_sec}s · ${it.language} ${it.success ? "" : "[FAIL]"}</div>
-            <div>${it.response_text || it.error_message || ""}</div>
+            <div class="mono">${escHtml(it.model || "?")} · ${escHtml(it.latency_sec)}s · ${escHtml(it.language)} ${it.success ? "" : "[FAIL]"}</div>
+            <div>${escHtml(it.response_text || it.error_message || "")}</div>
           </div>
         </div>`
       )
