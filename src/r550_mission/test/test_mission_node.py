@@ -426,6 +426,7 @@ def test_mission_node_retries_transient_nav_abort_and_latches_after_max_consecut
                 Parameter('status_rate_hz', Parameter.Type.DOUBLE, 20.0),
                 Parameter('reset_service_timeout_sec', Parameter.Type.DOUBLE, 0.2),
                 Parameter('max_consecutive_nav_aborts', Parameter.Type.INTEGER, 3),
+                Parameter('nav_abort_retry_delay_s', Parameter.Type.DOUBLE, 0.0),
             ]
         )
         helper = rclpy.create_node('test_mission_abort_helper')

@@ -314,7 +314,7 @@ def test_safety_fault_and_nav_abort_latch_estop_and_require_reset():
 
     # 2. Transient Nav2 ABORTED retries with fresh goal; progress/SUCCEEDED resets count;
     #    max_consecutive_nav_aborts latches ESTOP
-    sm2 = MissionStateMachine(max_consecutive_nav_aborts=4)
+    sm2 = MissionStateMachine(max_consecutive_nav_aborts=4, nav_abort_retry_delay_s=0.0)
     sm2.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
     sm2.step(0.0, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
 
@@ -373,3 +373,32 @@ def test_safety_fault_and_nav_abort_latch_estop_and_require_reset():
     assert out_stall.outer_mode == OUTER_ESTOP
     assert out_stall.stop_reason == 'NAV_STALL'
     assert out_stall.cancel_nav_goal is True
+
+
+def test_nav_abort_retry_backoff_prevents_burst_estop():
+    grid = _make_track_grid()
+    pose = Pose2D(-0.50, -0.50, 0.0)
+    sm = MissionStateMachine(max_consecutive_nav_aborts=4, nav_abort_retry_delay_s=0.5)
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm.step(0.0, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    # Abort #1 dispatches retry immediately
+    out1 = sm.step(1.0, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True)
+    assert out1.outer_mode == OUTER_AUTONOMOUS
+    assert out1.goal_to_send is not None
+
+    # Burst aborts within 0.5 s backoff do NOT burn remaining retries
+    for t in (1.1, 1.2, 1.3, 1.4):
+        out_wait = sm.step(t, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True)
+        assert out_wait.outer_mode == OUTER_AUTONOMOUS
+        assert out_wait.goal_to_send is None
+
+    # Retry #2 at t=1.5, retry #3 at t=2.0, ESTOP on #4 at t=2.5
+    out2 = sm.step(1.5, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True)
+    assert out2.outer_mode == OUTER_AUTONOMOUS and out2.goal_to_send is not None
+    out3 = sm.step(2.0, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True)
+    assert out3.outer_mode == OUTER_AUTONOMOUS and out3.goal_to_send is not None
+    out4 = sm.step(2.5, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_ABORTED, reset_done=True)
+    assert out4.outer_mode == OUTER_ESTOP
+    assert out4.stop_reason == 'NAV_ABORT'
+    assert out4.cancel_nav_goal is True

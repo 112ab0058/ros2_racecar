@@ -20,6 +20,7 @@ r550_mission:
     min_visual_area: 0.0
     nav_stall_timeout_sec: 8.0
     max_consecutive_nav_aborts: 4
+    nav_abort_retry_delay_s: 0.5
     reset_service_timeout_sec: 1.0
     map_frame: "map"
     base_frame: "base_link"

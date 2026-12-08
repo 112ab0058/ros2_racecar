@@ -92,6 +92,9 @@ class MissionNode(Node):
         )
         if max_consecutive_nav_aborts < 1:
             raise ValueError('max_consecutive_nav_aborts must be >= 1')
+        nav_abort_retry_delay_s = float(
+            self.declare_parameter('nav_abort_retry_delay_s', 0.5).value
+        )
         self._reset_timeout_sec = float(
             self.declare_parameter('reset_service_timeout_sec', 1.0).value
         )
@@ -114,6 +117,7 @@ class MissionNode(Node):
             min_visual_area=min_visual_area,
             nav_stall_timeout_sec=nav_stall_timeout_sec,
             max_consecutive_nav_aborts=max_consecutive_nav_aborts,
+            nav_abort_retry_delay_s=nav_abort_retry_delay_s,
         )
         self.sm.update_config(
             target_laps=target_laps,

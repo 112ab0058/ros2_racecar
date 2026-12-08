@@ -108,6 +108,7 @@ class MissionStateMachine:
         min_visual_area: float = 0.0,
         nav_stall_timeout_sec: float = 8.0,
         max_consecutive_nav_aborts: int = 4,
+        nav_abort_retry_delay_s: float = 0.5,
     ) -> None:
         self.lookahead_dist_m = float(lookahead_dist_m)
         self.wall_margin_m = float(wall_margin_m)
@@ -124,6 +125,7 @@ class MissionStateMachine:
         self.min_visual_area = float(min_visual_area)
         self.nav_stall_timeout_sec = float(nav_stall_timeout_sec)
         self.max_consecutive_nav_aborts = max(1, int(max_consecutive_nav_aborts))
+        self.nav_abort_retry_delay_s = max(0.0, float(nav_abort_retry_delay_s))
 
         self.outer_mode = OUTER_IDLE
         self.inner_state = INNER_NONE
@@ -152,6 +154,7 @@ class MissionStateMachine:
         self._last_progress_pose: Pose2D | None = None
         self._last_progress_time: float | None = None
         self._consecutive_nav_aborts = 0
+        self._abort_retry_at: float | None = None
 
     def update_config(
         self,
@@ -218,6 +221,7 @@ class MissionStateMachine:
             self.stop_reason = 'OPERATOR_STOP' if self.stop_reason == '' else self.stop_reason
             self._active_goal = None
             self._consecutive_nav_aborts = 0
+            self._abort_retry_at = None
             return True, 'Mode set to IDLE'
 
         if norm_mode == OUTER_TELEOP:
@@ -228,6 +232,7 @@ class MissionStateMachine:
             self.stop_reason = ''
             self._active_goal = None
             self._consecutive_nav_aborts = 0
+            self._abort_retry_at = None
             return True, 'Mode set to TELEOP'
 
         # OUTER_AUTONOMOUS
@@ -261,6 +266,7 @@ class MissionStateMachine:
         self._last_progress_pose = None
         self._last_progress_time = None
         self._consecutive_nav_aborts = 0
+        self._abort_retry_at = None
         return True, 'Mode set to AUTONOMOUS (START_INIT)'
 
     def reset_estop(self, safety: SafetySnapshot | None = None) -> tuple[bool, str]:
@@ -274,6 +280,7 @@ class MissionStateMachine:
         self._active_goal = None
         self._pending_cancel = False
         self._consecutive_nav_aborts = 0
+        self._abort_retry_at = None
         return True, 'Mission ESTOP cleared; mode is IDLE' if was_estop else 'Mode is IDLE'
 
     def step(
@@ -338,18 +345,24 @@ class MissionStateMachine:
         # Active navigation fault checks (abort / stall)
         if nav_state == NAV_SUCCEEDED:
             self._consecutive_nav_aborts = 0
-
-        force_goal = False
-        if nav_state == NAV_ABORTED:
-            self._consecutive_nav_aborts += 1
-            if self._consecutive_nav_aborts >= self.max_consecutive_nav_aborts:
-                self._latch_estop('NAV_ABORT')
-                return self._output(cancel_nav_goal=True)
-            force_goal = True
+            self._abort_retry_at = None
 
         if pose is not None and self._is_nav_stalled(now, pose, nav_state=nav_state):
             self._latch_estop('NAV_STALL')
             return self._output(cancel_nav_goal=True)
+
+        force_goal = False
+        if nav_state == NAV_ABORTED:
+            if self._abort_retry_at is not None and now < self._abort_retry_at:
+                return self._output(cancel_nav_goal=cancel_goal)
+            self._consecutive_nav_aborts += 1
+            if self._consecutive_nav_aborts >= self.max_consecutive_nav_aborts:
+                self._latch_estop('NAV_ABORT')
+                return self._output(cancel_nav_goal=True)
+            self._abort_retry_at = (
+                now + self.nav_abort_retry_delay_s if self.nav_abort_retry_delay_s > 0.0 else None
+            )
+            force_goal = True
 
         if pose is None or grid is None:
             return self._output(cancel_nav_goal=cancel_goal)
@@ -431,6 +444,7 @@ class MissionStateMachine:
         self.stop_reason = reason
         self._active_goal = None
         self._consecutive_nav_aborts = 0
+        self._abort_retry_at = None
 
     def _complete_mission(self) -> None:
         self.outer_mode = OUTER_IDLE
@@ -439,6 +453,7 @@ class MissionStateMachine:
         self._active_goal = None
         self._visual_target = None
         self._consecutive_nav_aborts = 0
+        self._abort_retry_at = None
 
     def _is_nav_stalled(self, now: float, pose: Pose2D, *, nav_state: str = NAV_ACTIVE) -> bool:
         if self._last_progress_pose is None or self._last_progress_time is None:
@@ -454,6 +469,7 @@ class MissionStateMachine:
             self._last_progress_time = now
             if nav_state == NAV_ACTIVE:
                 self._consecutive_nav_aborts = 0
+                self._abort_retry_at = None
             return False
         if self._active_goal is None:
             return False
