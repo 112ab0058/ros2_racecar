@@ -108,13 +108,17 @@ def test_slam_toolbox_config_invariants() -> None:
     assert params['scan_topic'] == '/scan'
     assert params['do_loop_closing'] is True
     assert params['inf_is_valid'] is False
+    assert params['restamp_tf'] is True
+    assert params['transform_timeout'] == pytest.approx(0.5)
 
 
 def test_nav2_ackermann_and_costmap_invariants() -> None:
     """Nav2 uses Dubins SmacHybrid, non-spinning RPP, R550 footprint, and inf_is_valid: false."""
     nav2 = _load_yaml(CONFIG_DIR / 'nav2_r550.yaml')
 
-    planner = nav2['planner_server']['ros__parameters']['GridBased']
+    planner_params = nav2['planner_server']['ros__parameters']
+    assert planner_params['expected_planner_frequency'] == pytest.approx(2.0)
+    planner = planner_params['GridBased']
     assert planner['plugin'] == 'nav2_smac_planner::SmacPlannerHybrid'
     assert planner['motion_model_for_search'] == 'DUBIN'
     assert planner['allow_reverse_expansion'] is False
@@ -127,13 +131,19 @@ def test_nav2_ackermann_and_costmap_invariants() -> None:
     assert rpp['plugin'] == 'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController'
     assert rpp['use_rotate_to_heading'] is False
     assert rpp['allow_reversing'] is False
+    assert rpp['transform_tolerance'] == pytest.approx(0.5)
 
     bt_params = nav2['bt_navigator']['ros__parameters']
     assert bt_params['odom_topic'] == '/odometry/filtered'
+    assert bt_params['transform_tolerance'] == pytest.approx(0.5)
     assert 'bt_r550_nav_to_pose.xml' in bt_params['default_nav_to_pose_bt_xml']
+
+    beh_params = nav2['behavior_server']['ros__parameters']
+    assert beh_params['transform_tolerance'] == pytest.approx(0.5)
 
     for costmap_key in ('local_costmap', 'global_costmap'):
         cm = nav2[costmap_key][costmap_key]['ros__parameters']
+        assert cm['transform_tolerance'] == pytest.approx(0.5)
         fp = yaml.safe_load(cm['footprint']) if isinstance(cm['footprint'], str) else cm['footprint']
         assert len(fp) == len(EXPECTED_FOOTPRINT)
         for got_pt, exp_pt in zip(fp, EXPECTED_FOOTPRINT):
@@ -145,7 +155,8 @@ def test_nav2_ackermann_and_costmap_invariants() -> None:
         assert obs_scan['inf_is_valid'] is False
 
         inf = cm['inflation_layer']
-        assert 0.16 <= inf['inflation_radius'] <= 0.20
+        assert 0.27 <= inf['inflation_radius'] <= 0.35
+        assert inf['cost_scaling_factor'] == pytest.approx(10.0)
 
     global_cm = nav2['global_costmap']['global_costmap']['ros__parameters']
     assert 'static_layer' in global_cm['plugins']
