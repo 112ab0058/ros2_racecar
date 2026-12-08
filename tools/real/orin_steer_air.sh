@@ -2,7 +2,8 @@
 # Orin: steering angles with the WHEELS IN THE AIR. MAKES THE MOTORS TURN (rear
 # wheels slowly, 0.05 m/s) and moves the steering servo.
 #
-#   bash ~/racecar_ws/tools/orin_steer_air.sh
+#   bash ~/racecar_ws/tools/orin_steer_air.sh          (14 steps, both sides)
+#   bash ~/racecar_ws/tools/orin_steer_air.sh left     (left lock, step by step)
 #
 # Why (2026-11-25): on the floor the same full-lock command (radius 0.35 m) drove
 # right 0.292 m but left 0.403 m. The firmware (balance.c Drive_Motor, usartx.c
@@ -15,6 +16,17 @@
 # (MINI_AKM_MIN_TURN_RADIUS_LEFT) and the clamp is -0.49..+0.35 rad, so a 0.35 m
 # left command now gives 0.3224 rad (PWM 1206, was 1209) and the new step
 # "left 0.315 m" gives 0.3488 rad (PWM 1188). Right turns are unchanged.
+# 2026-12-08 firmware (vendor build 1208): left turns may go down to 0.22 m and the
+# clamp is -0.49..+0.435 rad (PWM about 1130); ROS still sends 0.315 m. "left" finds
+# how far the mechanism really goes: it steps the left radius 0.42 ... 0.23 m; after
+# each photo the steering goes straight again and it asks whether the servo
+# "hiccuped" (the vendor's stall protection switches it on and off when it is pushed
+# against the stop; a few seconds do no harm) or the linkage stopped. Answer y and
+# the test ends there: the step before is the limit. Each step at most 20 s, so the
+# lock is held only while you take the photo. The angle gain per step is measured on
+# the photos afterwards (it drops when the stop is reached).
+# battery.csv: the battery voltage of every feedback frame (a stalled servo draws
+# more current, the voltage dips a little).
 #
 # Run it yourself in an ssh terminal (it waits for Enter; Claude Code cannot see
 # the wheels). Before running:
@@ -39,6 +51,12 @@ set -o pipefail
 MAX_VX=0.1
 V=0.05
 RUN_LIMIT=900
+MODE="${1:-all}"
+case "$MODE" in
+    all) STEP_S=60 ;;
+    left) STEP_S=20 ;;
+    *) echo "用法：bash $0 [all|left]"; exit 1 ;;
+esac
 OUT="$HOME/r550_steer/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$OUT"
 
@@ -62,8 +80,8 @@ stop_base() {
 }
 trap stop_base EXIT
 
-echo "R550 轉向架空測試 $(date)" | tee "$OUT/report.txt"
-echo "限制：車速 $V m/s（上限 $MAX_VX）、每步最多 60 s、全程最多 $RUN_LIMIT s；停車：q + Enter、Ctrl+C 或 Motor 開關 OFF" \
+echo "R550 轉向架空測試（$MODE）$(date)" | tee "$OUT/report.txt"
+echo "限制：車速 $V m/s（上限 $MAX_VX）、每步最多 $STEP_S s、全程最多 $RUN_LIMIT s；停車：q + Enter、Ctrl+C 或 Motor 開關 OFF" \
     | tee -a "$OUT/report.txt"
 read -r -p "四輪離地、前輪的棍子碰不到後輪、手在 Motor 開關旁？輸入 YES： " a
 [ "$a" = YES ] || exit 0
@@ -91,24 +109,32 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import BatteryState
 
-OUT, V = sys.argv[1], float(sys.argv[2])
-STEP_MAX = 60.0         # s per step, then stop and wait
+OUT, V, MODE, STEP_MAX = sys.argv[1], float(sys.argv[2]), sys.argv[3], float(sys.argv[4])
 VX_SCALE = 1.035        # base_node divides vx and wz by it (r550_feedback.yaml)
 L, W = 0.144, 0.162     # firmware Akm_axlespacing, Akm_wheelspacing
 FULL = 0.35             # firmware MINI_AKM_MIN_TURN_RADIUS (right turns)
-FULL_LEFT = 0.315       # firmware MINI_AKM_MIN_TURN_RADIUS_LEFT (2026-12-01 build)
-CLAMP = (-0.49, 0.35)   # firmware balance.c 192 (2026-12-01 build; was +0.32)
-FULL_STEPS = (FULL_LEFT, FULL, -FULL)   # ask about buzzing / end stop at these
+FULL_LEFT = 0.22        # firmware MINI_AKM_MIN_TURN_RADIUS_LEFT (2026-12-08; 0.315 in 1201b)
+LEFT_1201 = 0.315       # left full lock of the 2026-12-01 build: what ROS still sends
+CLAMP = (-0.49, 0.435)  # firmware balance.c 192 (2026-12-08; 0.35 in 1201b, 0.32 before)
+FULL_STEPS = (LEFT_1201, FULL, -FULL)   # "all": ask about buzzing / end stop at these
 
 # (label, radius in m: + left, - right, 0 straight)
 STEPS = [('直走', 0.0),
          ('左轉 半徑 1.0 m', 1.0), ('左轉 半徑 0.7 m', 0.7), ('左轉 半徑 0.5 m', 0.5),
-         ('左轉 半徑 0.42 m', 0.42), ('左轉 半徑 0.35 m（舊的左滿舵）', FULL),
-         ('左滿舵（新，半徑 0.315 m）', FULL_LEFT),
+         ('左轉 半徑 0.42 m', 0.42), ('左轉 半徑 0.35 m（11 月的左滿舵）', FULL),
+         ('左滿舵（12-01 版，半徑 0.315 m）', LEFT_1201),
          ('直走（從左邊回正）', 0.0),
          ('右轉 半徑 1.0 m', -1.0), ('右轉 半徑 0.7 m', -0.7), ('右轉 半徑 0.5 m', -0.5),
          ('右轉 半徑 0.42 m', -0.42), ('右滿舵（半徑 0.35 m）', -FULL),
          ('直走（從右邊回正）', 0.0)]
+# "left" (2026-12-08 firmware): step the left lock past the old 0.315 m until it stops
+LEFT_STEPS = ([('直走', 0.0), ('左轉 半徑 0.42 m', 0.42), ('左轉 半徑 0.35 m', FULL),
+               ('左滿舵（12-01 版，半徑 0.315 m）', LEFT_1201)]
+              + [('左轉 半徑 %.2f m' % r, r) for r in (0.30, 0.29, 0.28, 0.27, 0.26, 0.25, 0.24,
+                                                     0.23)]
+              + [('直走（回正）', 0.0)])
+if MODE == 'left':
+    STEPS = LEFT_STEPS
 
 
 def firmware(radius):
@@ -139,6 +165,9 @@ class Steer(Node):
         self.odom = open(OUT + '/odom.csv', 'w', newline='')
         self.odom_csv = csv.writer(self.odom)
         self.odom_csv.writerow(['t', 'vx', 'wz'])
+        self.battery = open(OUT + '/battery.csv', 'w', newline='')
+        self.battery_csv = csv.writer(self.battery)
+        self.battery_csv.writerow(['t', 'voltage'])
         self.create_timer(0.05, self._send)
 
     def _send(self):
@@ -152,6 +181,7 @@ class Steer(Node):
 
     def _on_battery(self, msg):
         self.voltage = msg.voltage
+        self.battery_csv.writerow(['%.3f' % time.time(), '%.3f' % msg.voltage])
 
     def command(self, radius):
         self.vx = V
@@ -219,10 +249,16 @@ def main():
                 break
             node.command(radius)
             start = time.time()
-            print('  前輪轉向中。手機在車子正上方，四個輪子和兩根棍子都要入鏡，拍一張。')
+            print('  前輪轉向中（PWM %d）。手機在車子正上方，四個輪子和兩根棍子都要入鏡，拍一張；'
+                  '同時聽舵機。' % pwm)
             a = ask('  拍完按 Enter（%d s 內沒按會自動停）' % STEP_MAX, STEP_MAX)
             buzz = stop = note = ''
-            if a is not None and a != 'q' and radius in FULL_STEPS:
+            if MODE == 'left' and a is not None and a != 'q' and radius != 0.0:
+                node.stop()              # straight again before the questions: hold the lock
+                buzz = ask('  剛才舵機有沒有「打嗝」（一頓一頓、聲音斷斷續續）？'   # briefly
+                           '(y / n / 備註)', 60.0) or ''
+                stop = ask('  連桿或輪子有沒有頂到底、轉不過去？(y / n / 備註)', 60.0) or ''
+            elif a is not None and a != 'q' and radius in FULL_STEPS:
                 left = STEP_MAX - (time.time() - start)
                 buzz = ask('  舵機有沒有一直發出嗡嗡聲？(y / n / 備註)', max(left, 1.0)) or ''
                 left = STEP_MAX - (time.time() - start)
@@ -239,6 +275,13 @@ def main():
             report.write('step %d %s: pwm %d, buzz %s, stop %s\n' % (i + 1, label, pwm, buzz, stop))
             if a == 'q' or 'q' in (buzz, stop):
                 break
+            if MODE == 'left' and 'y' in (buzz[:1].lower(), stop[:1].lower()):
+                prev = [r for _, r in STEPS[:i] if r > 0.0]
+                print('\n  停在這一步。左打滿的上限用上一步：半徑 %s m。'
+                      % ('%.2f' % prev[-1] if prev else '（沒有）'))
+                report.write('left limit: stop at step %d (%.2f m), use %s m\n'
+                             % (i + 1, radius, '%.2f' % prev[-1] if prev else 'none'))
+                break
             i += 1
             time.sleep(0.5)
     except KeyboardInterrupt:
@@ -251,6 +294,7 @@ def main():
         executor.shutdown()
         spin.join(2.0)
         node.odom.close()
+        node.battery.close()
         node.destroy_node()
         rclpy.try_shutdown()
     print('\n結束。請把 Motor 開關切到 OFF。')
@@ -259,6 +303,6 @@ def main():
 main()
 EOF
 
-python3 "$OUT/steps.py" "$OUT" "$V"
+python3 "$OUT/steps.py" "$OUT" "$V" "$MODE" "$STEP_S"
 stop_base
 echo "RESULT_DIR=$OUT" | tee -a "$OUT/report.txt"
