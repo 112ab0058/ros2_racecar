@@ -4,8 +4,8 @@ r550_mission:
     status_rate_hz: 10.0
     target_laps: 2
     direction: "auto"
-    lookahead_dist_m: 0.85
-    wall_margin_m: 0.16
+    lookahead_dist_m: 0.70
+    wall_margin_m: 0.20
     visual_events_enabled: false
     goal_refresh_dist_m: 0.45
     goal_shift_threshold_m: 0.25
@@ -19,8 +19,8 @@ r550_mission:
     visual_lateral_shift_m: 0.13
     min_visual_area: 0.0
     nav_stall_timeout_sec: 8.0
-    max_consecutive_nav_aborts: 4
-    nav_abort_retry_delay_s: 0.5
+    max_consecutive_nav_aborts: 8
+    nav_abort_retry_delay_s: 0.75
     reset_service_timeout_sec: 1.0
     map_frame: "map"
     base_frame: "base_link"

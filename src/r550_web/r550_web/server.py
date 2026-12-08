@@ -372,24 +372,41 @@ def create_app(
         except Exception:
             pass
 
-        results: dict[str, Any] = {}
-        for key, srv_name in (
-            ("safety", "/safety/reset_estop"),
-            ("mission", "/mission/reset_estop"),
-        ):
-            try:
-                resp = await ros_bridge.call_service(
-                    ResetEstop,
-                    srv_name,
-                    ResetEstop.Request(reason=reason),
-                    timeout_sec=1.0,
-                )
-                results[key] = {"ok": bool(resp.success), "message": str(resp.message)}
-            except Exception as exc:
-                results[key] = {"ok": False, "message": str(exc)}
-
         decision = ros_bridge.supervisor.reset_estop()
         ros_bridge._publish_control(decision, force_zero=True)
+
+        results: dict[str, Any] = {}
+        try:
+            resp = await ros_bridge.call_service(
+                ResetEstop,
+                "/safety/reset_estop",
+                ResetEstop.Request(reason=reason),
+                timeout_sec=1.0,
+            )
+            results["safety"] = {"ok": bool(resp.success), "message": str(resp.message)}
+        except Exception as exc:
+            results["safety"] = {"ok": False, "message": str(exc)}
+
+        # Wait for cleared /safety/status (20 Hz) to propagate on DDS before resetting mission.
+        if results["safety"].get("ok"):
+            prop_deadline = time.monotonic() + 0.3
+            while time.monotonic() < prop_deadline:
+                safety_snap = ros_bridge.get_status_snapshot().get("safety", {})
+                if safety_snap and not safety_snap.get("estop_latched") and safety_snap.get("mode") != "ESTOP":
+                    break
+                await asyncio.sleep(0.02)
+
+        try:
+            resp = await ros_bridge.call_service(
+                ResetEstop,
+                "/mission/reset_estop",
+                ResetEstop.Request(reason=reason),
+                timeout_sec=1.0,
+            )
+            results["mission"] = {"ok": bool(resp.success), "message": str(resp.message)}
+        except Exception as exc:
+            results["mission"] = {"ok": False, "message": str(exc)}
+
         return {"ok": True, "results": results, "control": decision}
 
     # ---- VLM Sidecar Proxy ----

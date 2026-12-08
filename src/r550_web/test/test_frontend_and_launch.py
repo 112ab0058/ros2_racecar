@@ -125,6 +125,7 @@ def test_frontend_static_assets_and_rest_lifecycle(tmp_path: Path) -> None:
         audio_js = httpx.get(f"{base}/static/audio.js?k={token}", verify=ca_ctx, timeout=2.0).text
         assert "audioSession" in audio_js
         assert "playback" in audio_js
+        assert "COMPLETED" in audio_js
 
         vlm_js = httpx.get(f"{base}/static/vlm.js?k={token}", verify=ca_ctx, timeout=2.0).text
         vlm_block = vlm_js.split("export const VLM_LANGUAGES = [", 1)[1].split("];", 1)[0]

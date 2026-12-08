@@ -89,7 +89,10 @@ docker compose --profile orin up -d r550-orin
 
 ```bash
 pytest -v tests/test_m0_workspace_and_docs.py
+pytest -v src/
+pytest -v tests/e2e/test_fullstack_seam.py
 python3 tools/check_md_links.py
+ros2 launch r550_bringup real_stack.launch.py --show-args
 docker compose --profile sim config >/dev/null
 docker compose --profile orin config >/dev/null
 ```

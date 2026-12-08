@@ -70,8 +70,8 @@ class MissionNode(Node):
 
         target_laps = int(self.declare_parameter('target_laps', 2).value)
         direction = str(self.declare_parameter('direction', 'auto').value)
-        lookahead_dist_m = float(self.declare_parameter('lookahead_dist_m', 0.85).value)
-        wall_margin_m = float(self.declare_parameter('wall_margin_m', 0.16).value)
+        lookahead_dist_m = float(self.declare_parameter('lookahead_dist_m', 0.70).value)
+        wall_margin_m = float(self.declare_parameter('wall_margin_m', 0.20).value)
         visual_events_enabled = bool(self.declare_parameter('visual_events_enabled', False).value)
         goal_refresh_dist_m = float(self.declare_parameter('goal_refresh_dist_m', 0.45).value)
         goal_shift_threshold_m = float(self.declare_parameter('goal_shift_threshold_m', 0.25).value)
@@ -88,12 +88,12 @@ class MissionNode(Node):
         min_visual_area = float(self.declare_parameter('min_visual_area', 0.0).value)
         nav_stall_timeout_sec = float(self.declare_parameter('nav_stall_timeout_sec', 8.0).value)
         max_consecutive_nav_aborts = int(
-            self.declare_parameter('max_consecutive_nav_aborts', 4).value
+            self.declare_parameter('max_consecutive_nav_aborts', 8).value
         )
         if max_consecutive_nav_aborts < 1:
             raise ValueError('max_consecutive_nav_aborts must be >= 1')
         nav_abort_retry_delay_s = float(
-            self.declare_parameter('nav_abort_retry_delay_s', 0.5).value
+            self.declare_parameter('nav_abort_retry_delay_s', 0.75).value
         )
         self._reset_timeout_sec = float(
             self.declare_parameter('reset_service_timeout_sec', 1.0).value

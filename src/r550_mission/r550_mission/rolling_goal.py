@@ -485,8 +485,8 @@ def compute_rolling_goal(
     grid: OccupancyGridSnapshot,
     pose: Pose2D,
     direction: str = 'ccw',
-    lookahead_m: float = 0.85,
-    wall_margin_m: float = 0.16,
+    lookahead_m: float = 0.70,
+    wall_margin_m: float = 0.20,
     visual_offset: VisualTarget | None = None,
     *,
     occupied_threshold: int = 50,
@@ -498,6 +498,18 @@ def compute_rolling_goal(
     occupied = grid.data >= occupied_threshold
     wall_dist = compute_wall_distance_m(
         occupied, grid.resolution, max_radius_m=max(0.60, wall_margin_m + 0.30)
+    )
+    unknown = grid.data < 0
+    # Treat contiguous unknown blocks (>=5 of 3x3 cells) as boundaries, ignoring 1-cell lidar ray speckles
+    unk_pad = np.pad(unknown.astype(np.uint8), 1, mode='edge')
+    unk_nbrs = sum(
+        unk_pad[dr : dr + grid.height, dc : dc + grid.width]
+        for dr in range(3)
+        for dc in range(3)
+    )
+    contiguous_unknown = unknown & (unk_nbrs >= 5)
+    nonfree_dist = compute_wall_distance_m(
+        occupied | contiguous_unknown, grid.resolution, max_radius_m=0.30
     )
 
     seed = _find_seed_cell(grid, pose, wall_dist, occupied)
@@ -526,7 +538,7 @@ def compute_rolling_goal(
 
     max_reach = max(path_len[c] for c in reachable_safe)
     target_dist = min(lookahead_m, max_reach)
-    min_dist = min(0.20, 0.4 * max_reach)
+    min_dist = min(0.30, 0.5 * max_reach)
 
     best_score = -float('inf')
     best_cell: tuple[int, int] | None = None
@@ -536,6 +548,7 @@ def compute_rolling_goal(
             continue
         wx, wy = grid.cell_to_world(col, row)
         wd = float(wall_dist[row, col])
+        nfd = float(nonfree_dist[row, col])
         rel_ang = wrap_angle(math.atan2(wy - pose.y, wx - pose.x) - pose.yaw)
 
         dir_penalty = 0.0
@@ -544,7 +557,13 @@ def compute_rolling_goal(
         elif resolved_dir == 'cw' and rel_ang > 0.60:
             dir_penalty = 1.5 * abs(rel_ang)
 
-        score = -abs(plen - target_dist) + 0.25 * min(wd, 0.35) - dir_penalty
+        unknown_edge_penalty = 0.80 * max(0.0, 0.12 - nfd)
+        score = (
+            -abs(plen - target_dist)
+            + 1.25 * min(wd, 0.30)
+            - dir_penalty
+            - unknown_edge_penalty
+        )
         if score > best_score:
             best_score = score
             best_cell = (col, row)
