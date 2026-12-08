@@ -176,17 +176,54 @@ def test_bt_xml_has_zero_spin_nodes() -> None:
 
 
 def test_settings_schema_manifest_contract() -> None:
-    """settings_schema.yaml conforms to Part 4 manifest contract."""
+    """settings_schema.yaml conforms to Part 4 manifest contract with all 3 navigation groups."""
     schema = _load_yaml(CONFIG_DIR / 'settings_schema.yaml')
-    assert schema['group_id']
-    assert schema['title']
-    assert schema['node'].startswith('/')
-    assert isinstance(schema['fields'], list) and len(schema['fields']) >= 3
+    assert isinstance(schema.get('groups'), list)
+    by_id = {g['group_id']: g for g in schema['groups']}
+    assert set(by_id) == {'nav_controller', 'nav_costmap', 'slam_toolbox'}
+
+    expected_fields = {
+        'nav_controller': (
+            '/controller_server',
+            {
+                'FollowPath.desired_linear_vel',
+                'FollowPath.regulated_linear_scaling_min_speed',
+                'FollowPath.lookahead_dist',
+                'FollowPath.curvature_lookahead_dist',
+                'FollowPath.min_approach_linear_velocity',
+                'FollowPath.max_angular_accel',
+            },
+        ),
+        'nav_costmap': (
+            '/local_costmap/local_costmap',
+            {'inflation_layer.inflation_radius', 'inflation_layer.cost_scaling_factor'},
+        ),
+        'slam_toolbox': (
+            '/slam_toolbox',
+            {
+                'use_scan_matching',
+                'do_loop_closing',
+                'distance_variance_penalty',
+                'angle_variance_penalty',
+                'minimum_angle_penalty',
+                'minimum_distance_penalty',
+            },
+        ),
+    }
+
+    assert by_id['nav_costmap'].get('sync_nodes') == ['/global_costmap/global_costmap']
+
     valid_types = {'number', 'slider', 'boolean', 'select', 'text'}
-    for field in schema['fields']:
-        assert field['name']
-        assert field['label']
-        assert field['type'] in valid_types
+    for gid, (exp_node, exp_names) in expected_fields.items():
+        group = by_id[gid]
+        assert group['title']
+        assert group['node'] == exp_node
+        fields = group['fields']
+        assert {f['name'] for f in fields} >= exp_names
+        for field in fields:
+            assert field['name']
+            assert field['label']
+            assert field['type'] in valid_types
 
 
 def test_ament_index_settings_schema_registered() -> None:
@@ -385,21 +422,30 @@ def test_navigation_launch_live_ros_graph_and_overrides() -> None:
         ), f'Expected controller_server Twist publisher on /cmd_vel_nav, got {nav_pubs}'
         assert probe.get_publishers_info_by_topic('/cmd_vel') == []
 
-        # Verify overrides_file took effect and settings_schema parameter names match live node
+        # Verify overrides_file took effect and settings_schema parameter names match live nodes
         schema = _load_yaml(CONFIG_DIR / 'settings_schema.yaml')
-        schema_param_names = [f['name'] for f in schema['fields']]
-        assert ctrl_param_cli.wait_for_service(timeout_sec=5.0)
-        fut = ctrl_param_cli.call_async(GetParameters.Request(names=schema_param_names))
-        param_deadline = time.monotonic() + 5.0
-        while not fut.done() and time.monotonic() < param_deadline:
-            executor.spin_once(timeout_sec=0.05)
-        assert fut.done() and fut.result() is not None
-        values = fut.result().values
-        assert len(values) == len(schema_param_names)
-        assert values[0].type != 0  # ParameterType.PARAMETER_NOT_SET == 0
-        assert values[0].double_value == pytest.approx(0.22)
-        for name, val in zip(schema_param_names, values):
-            assert val.type != 0, f'Schema field {name} is not declared on /controller_server'
+        for group in schema['groups']:
+            targets = [group['node'], *group.get('sync_nodes', [])]
+            schema_param_names = [f['name'] for f in group['fields']]
+            for target_node in targets:
+                cli = (
+                    ctrl_param_cli
+                    if target_node == '/controller_server'
+                    else probe.create_client(GetParameters, f'{target_node}/get_parameters')
+                )
+                assert cli.wait_for_service(timeout_sec=5.0), f'Missing {target_node}/get_parameters'
+                fut = cli.call_async(GetParameters.Request(names=schema_param_names))
+                param_deadline = time.monotonic() + 5.0
+                while not fut.done() and time.monotonic() < param_deadline:
+                    executor.spin_once(timeout_sec=0.05)
+                assert fut.done() and fut.result() is not None
+                values = fut.result().values
+                assert len(values) == len(schema_param_names)
+                if target_node == '/controller_server':
+                    assert values[0].type != 0  # ParameterType.PARAMETER_NOT_SET == 0
+                    assert values[0].double_value == pytest.approx(0.22)
+                for name, val in zip(schema_param_names, values):
+                    assert val.type != 0, f'Schema field {name} is not declared on {target_node}'
 
         # Wait for EKF (/odometry/filtered + TF odom->base_link) and SLAM (/map + TF map->odom)
         data_deadline = time.monotonic() + 15.0

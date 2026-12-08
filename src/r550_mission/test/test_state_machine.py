@@ -238,7 +238,7 @@ def test_visual_events_red_green_pink_and_disabled_gate():
     )
     assert out_green.inner_state == INNER_PASS_GREEN_LEFT
 
-    # Clear GREEN, complete lap 1, then on final lap (lap 2) PINK -> PARK_PINK -> IDLE(COMPLETED)
+    # Clear GREEN, complete lap 1 -> completed_laps=1 (< target_laps=2), PINK must NOT trigger PARK_PINK yet
     sm.step(3.5, grid=grid, pose=Pose2D(0.25, -0.50, 0.0), safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
     t = 4.0
     for p in _drive_ccw_lap_poses():
@@ -246,20 +246,37 @@ def test_visual_events_red_green_pink_and_disabled_gate():
         sm.step(t, grid=grid, pose=p, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
     assert sm.completed_laps == 1
 
-    out_pink = sm.step(
+    pink_det = DetectionItem('PINK', area=800.0, azimuth_rad=0.0, has_3d_point=True, map_x=0.05, map_y=-0.48)
+    out_mid_lap = sm.step(
         t + 0.2,
         grid=grid,
         pose=Pose2D(-0.40, -0.50, 0.0),
         safety=_healthy_safety(),
-        detections=(DetectionItem('PINK', area=800.0, azimuth_rad=0.0, has_3d_point=True, map_x=0.05, map_y=-0.48),),
+        detections=(pink_det,),
         nav_state=NAV_ACTIVE,
         reset_done=True,
     )
+    assert out_mid_lap.inner_state == INNER_CRUISE_LAP
+
+    # Complete lap 2 with PINK detected -> CRUISE_LAP --(final_lap_done & pink_detected)--> PARK_PINK
+    for p in _drive_ccw_lap_poses()[:-5]:
+        t += 0.2
+        sm.step(t, grid=grid, pose=p, safety=_healthy_safety(), detections=(), nav_state=NAV_ACTIVE, reset_done=True)
+    out_pink = sm.step(
+        t + 0.2,
+        grid=grid,
+        pose=Pose2D(-0.75, -0.50, 0.0),
+        safety=_healthy_safety(),
+        detections=(pink_det,),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_pink.completed_laps == 2
     assert out_pink.inner_state == INNER_PARK_PINK
     assert out_pink.goal_to_send is not None
     assert math.hypot(out_pink.goal_to_send.x - 0.05, out_pink.goal_to_send.y - (-0.48)) < 0.08
 
-    # Arrived at pink zone -> completes mission
+    # Arrived at pink zone -> enters FINISH_STOP before completing cleanly to IDLE(COMPLETED)
     out_parked = sm.step(
         t + 1.0,
         grid=grid,
@@ -269,8 +286,21 @@ def test_visual_events_red_green_pink_and_disabled_gate():
         nav_state=NAV_SUCCEEDED,
         reset_done=True,
     )
-    assert out_parked.outer_mode == OUTER_IDLE
-    assert out_parked.stop_reason == 'COMPLETED'
+    assert out_parked.outer_mode == OUTER_AUTONOMOUS
+    assert out_parked.inner_state == INNER_FINISH_STOP
+
+    out_done = sm.step(
+        t + 1.2,
+        grid=grid,
+        pose=Pose2D(0.05, -0.48, 0.0),
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_done.outer_mode == OUTER_IDLE
+    assert out_done.inner_state == INNER_NONE
+    assert out_done.stop_reason == 'COMPLETED'
 
 
 def test_safety_fault_and_nav_abort_latch_estop_and_require_reset():

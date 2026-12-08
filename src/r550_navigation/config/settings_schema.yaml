@@ -1,41 +1,112 @@
-group_id: nav_controller
-title: "導航控制器 (RPP)"
-node: "/controller_server"
-preview_image_topic: ""
-fields:
-  - name: FollowPath.desired_linear_vel
-    label: "巡航期望線速度 (m/s)"
-    type: slider
-    min: 0.08
-    max: 0.35
-    step: 0.01
-  - name: FollowPath.min_approach_linear_velocity
-    label: "接近目標最低速度 (m/s)"
-    type: slider
-    min: 0.03
-    max: 0.15
-    step: 0.01
-  - name: FollowPath.lookahead_dist
-    label: "基礎前視距離 (m)"
-    type: slider
-    min: 0.18
-    max: 0.55
-    step: 0.01
-  - name: FollowPath.curvature_lookahead_dist
-    label: "曲率預減速距離 (m)"
-    type: slider
-    min: 0.20
-    max: 0.65
-    step: 0.02
-  - name: FollowPath.regulated_linear_scaling_min_speed
-    label: "過彎最低線速度 (m/s)"
-    type: slider
-    min: 0.05
-    max: 0.20
-    step: 0.01
-  - name: FollowPath.max_angular_accel
-    label: "最大角加速度 (rad/s²)"
-    type: number
-    min: 0.5
-    max: 6.0
-    step: 0.1
+groups:
+  - group_id: nav_controller
+    title: "導航控制器 (RPP)"
+    node: "/controller_server"
+    preview_image_topic: ""
+    fields:
+      - name: FollowPath.desired_linear_vel
+        label: "巡航期望線速度 (m/s)"
+        type: slider
+        min: 0.08
+        max: 0.35
+        step: 0.01
+        default: 0.28
+      - name: FollowPath.regulated_linear_scaling_min_speed
+        label: "過彎最低線速度 (m/s)"
+        type: slider
+        min: 0.05
+        max: 0.20
+        step: 0.01
+        default: 0.10
+      - name: FollowPath.lookahead_dist
+        label: "基礎前視距離 (m)"
+        type: slider
+        min: 0.18
+        max: 0.55
+        step: 0.01
+        default: 0.30
+      - name: FollowPath.curvature_lookahead_dist
+        label: "曲率預減速距離 (m)"
+        type: slider
+        min: 0.20
+        max: 0.65
+        step: 0.02
+        default: 0.40
+      - name: FollowPath.min_approach_linear_velocity
+        label: "接近目標最低速度 (m/s)"
+        type: slider
+        min: 0.03
+        max: 0.15
+        step: 0.01
+        default: 0.05
+      - name: FollowPath.max_angular_accel
+        label: "最大角加速度 (rad/s²)"
+        type: number
+        min: 0.5
+        max: 6.0
+        step: 0.1
+        default: 3.2
+
+  - group_id: nav_costmap
+    title: "代價地圖膨脹參數 (Costmap)"
+    node: "/local_costmap/local_costmap"
+    sync_nodes:
+      - "/global_costmap/global_costmap"
+    preview_image_topic: ""
+    fields:
+      - name: inflation_layer.inflation_radius
+        label: "障礙膨脹半徑 (m)"
+        type: slider
+        min: 0.18
+        max: 0.45
+        step: 0.01
+        default: 0.28
+      - name: inflation_layer.cost_scaling_factor
+        label: "代價衰減係數"
+        type: number
+        min: 1.0
+        max: 25.0
+        step: 0.5
+        default: 10.0
+
+  - group_id: slam_toolbox
+    title: "邊跑邊建 SLAM (slam_toolbox)"
+    node: "/slam_toolbox"
+    preview_image_topic: ""
+    fields:
+      - name: use_scan_matching
+        label: "啟用掃描匹配"
+        type: boolean
+        default: true
+      - name: do_loop_closing
+        label: "啟用閉環檢測"
+        type: boolean
+        default: true
+      - name: distance_variance_penalty
+        label: "里程計距離懲罰權重"
+        type: number
+        min: 0.0
+        max: 2.0
+        step: 0.05
+        default: 0.2
+      - name: angle_variance_penalty
+        label: "里程計角度懲罰權重"
+        type: number
+        min: 0.0
+        max: 2.0
+        step: 0.05
+        default: 0.3
+      - name: minimum_angle_penalty
+        label: "最小角度懲罰"
+        type: number
+        min: 0.0
+        max: 2.0
+        step: 0.05
+        default: 0.5
+      - name: minimum_distance_penalty
+        label: "最小距離懲罰"
+        type: number
+        min: 0.0
+        max: 2.0
+        step: 0.05
+        default: 0.3

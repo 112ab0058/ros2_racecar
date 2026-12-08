@@ -283,7 +283,7 @@ class VlmNode(Node):
 
     def _run_inference(self, frame: CompressedImage, config: InferenceRequestConfig) -> None:
         start_time = time.monotonic()
-        preprocessed = None
+        result: VlmResult | None = None
         try:
             preprocessed = preprocess_image(
                 frame,
@@ -323,33 +323,14 @@ class VlmNode(Node):
             result.error_message = ''
             result.image = compressed
         except Exception as exc:  # noqa: BLE001
-            latency_sec = float(time.monotonic() - start_time)
             self.get_logger().warning(f'VLM inference failed: {exc}')
-
-            compressed = CompressedImage()
-            compressed.header.stamp = frame.header.stamp
-            compressed.header.frame_id = frame.header.frame_id
-            if preprocessed is not None:
-                compressed.format = 'jpeg'
-                compressed.data = preprocessed.jpeg_bytes
-            else:
-                compressed.format = frame.format
-                compressed.data = b''
-
-            result = VlmResult()
-            result.stamp = frame.header.stamp
-            result.prompt = config.prompt
-            result.language = config.language
-            result.model = config.model
-            result.response_text = ''
-            result.latency_sec = latency_sec
-            result.success = False
-            result.error_message = str(exc)
-            result.image = compressed
+            result = None
         finally:
             with self._state_lock:
                 self._in_flight = False
 
+        if result is None or not result.success:
+            return
         with self._state_lock:
             if self._paused or self._shutting_down:
                 return

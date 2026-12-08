@@ -313,7 +313,7 @@ def test_unload_model_pauses_before_sending_keep_alive_zero() -> None:
         server.stop()
 
 
-def test_offline_backend_emits_failure_vlm_result_and_unload_stays_paused() -> None:
+def test_offline_backend_does_not_publish_failed_vlm_result_and_unload_stays_paused() -> None:
     closed_port = find_free_port()
     server = FakeOpenAIServer()
     server.port = closed_port  # never started -> connection refused
@@ -322,11 +322,10 @@ def test_offline_backend_emits_failure_vlm_result_and_unload_stays_paused() -> N
         assert _set_node_params(harness.client_node, '/r550_vlm', [('paused', False)])
         harness.pub.publish(_make_image_msg(640, 480, sec=501))
 
-        res = harness.wait_for_stamp(501, timeout_sec=5.0)
-        assert res is not None
-        assert res.success is False
-        assert res.error_message != ''
-        assert res.response_text == ''
+        # Wait past several timer/connection attempts: zero failed VlmResult published
+        res = harness.wait_for_stamp(501, timeout_sec=0.8)
+        assert res is None
+        assert len(harness.results) == 0
 
         # Unload against offline Ollama pauses node and returns clear message without crashing
         cli = harness.client_node.create_client(Trigger, '/vlm/unload_model')
