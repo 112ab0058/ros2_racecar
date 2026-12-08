@@ -1,0 +1,59 @@
+r550_base:
+  ros__parameters:
+    # C30D Serial 3 (middle USB-C port; never use right-side flashing port)
+    port: '/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0002-if00'
+    baud: 115200
+
+    # Frame IDs & TF
+    odom_frame_id: 'odom'
+    base_frame_id: 'base_link'
+    imu_frame_id: 'imu_link'
+    battery_frame_id: 'base_link'
+    publish_tf: true
+    odom_max_gap: 0.5
+
+    # Empirical calibration scales (2026-11-10 / 2026-11-28)
+    vx_scale: 1.035
+    wz_scale: 1.01
+    gyro_scale: 1.0032
+
+    # Feedback & diagnostics
+    feedback_timeout: 0.5
+    expected_rate: 20.0
+    low_battery_warn_voltage: 10.8
+    diagnostics_period: 1.0
+
+    # Covariances
+    odom_pose_covariance_xy: 0.01
+    odom_pose_covariance_yaw: 0.05
+    odom_twist_covariance_vx: 0.001
+    odom_twist_covariance_wz: 0.01
+    imu_gyro_covariance: 1.0e-6
+    imu_accel_covariance: 1.0e-4
+
+    # ZUPT + ScanStill gyro bias estimator
+    zupt_enable: true
+    zupt_still_time: 1.0
+    zupt_time_constant: 5.0
+    zupt_max_rate: 0.01
+    zupt_scan_topic: '/scan'
+
+    # Safety Gate (bottom-most highest-priority guard)
+    enable_commands: false
+    command_rate: 20.0
+    cmd_timeout: 0.3
+    teleop_heartbeat_timeout: 0.35
+    auto_heartbeat_timeout: 0.5
+    max_vx: 0.3
+    max_reverse_vx: 0.15
+    max_wz: 1.0
+    max_accel: 0.5
+    min_steer_vx: 0.02
+    min_turn_radius_left: 0.315
+    min_turn_radius_right: 0.35
+    straight_trim: 0.0
+    min_battery_voltage: 10.5
+    battery_hysteresis: 0.2
+    battery_filter_time: 2.0
+    max_run_time: 0.0
+    stop_frames_on_exit: 5
