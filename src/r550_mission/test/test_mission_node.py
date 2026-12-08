@@ -519,3 +519,16 @@ def test_mission_node_retries_transient_nav_abort_and_latches_after_max_consecut
             executor.shutdown()
         if rclpy.ok():
             rclpy.shutdown()
+
+
+def test_mission_settings_schema_discovered_via_ament_index():
+    from ament_index_python.resources import get_resource
+    import yaml
+
+    rel_path, prefix = get_resource('r550_settings_schema', 'r550_mission')
+    schema_path = os.path.join(prefix, 'share', 'r550_mission', rel_path.strip())
+    assert os.path.isfile(schema_path)
+    with open(schema_path, encoding='utf-8') as fh:
+        schema = yaml.safe_load(fh)
+    assert schema['group_id'] == 'mission'
+    assert schema['node'] == '/r550_mission'

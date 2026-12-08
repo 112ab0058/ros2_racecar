@@ -506,6 +506,12 @@ def test_dockerfile_compose_and_systemd_contracts() -> None:
     assert "9443" in service
     assert "WorkingDirectory=/srv/projects/var" in service
 
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "~/" not in compose
+    assert "$HOME" not in compose
+    assert "${HOME}" not in compose
+    assert "${R550_OLLAMA_DIR:-/srv/projects/var/ollama}:/models/ollama" in compose
+
 
 def test_sync_and_build_runs_colcon_build() -> None:
     assert shutil.which("colcon") is not None, "Run tests inside r550-ros2:sim so colcon is available"

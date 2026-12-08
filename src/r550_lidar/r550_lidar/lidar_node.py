@@ -1,4 +1,4 @@
-"""Thin ROS 2 read-only node for LSLIDAR N10P (/scan, /scan_echo2, /diagnostics)."""
+"""Thin ROS 2 read-only node for LSLIDAR N10P (/scan, /diagnostics)."""
 
 from __future__ import annotations
 
@@ -49,7 +49,6 @@ PARAMETERS = [
     ('angle_offset_deg', 0.0, 'angular offset in degrees added to lidar zero'),
     ('range_offset_m', DEFAULT_RANGE_OFFSET_M, 'constant distance bias subtracted before limits'),
     ('scan_timeout', 1.0, 'seconds without scan before /diagnostics reports ERROR'),
-    ('echo2_topic', 'scan_echo2', 'second-echo LaserScan topic (empty disables)'),
     ('mask_sectors_deg', DEFAULT_MASK_SECTORS_DEG, 'comma-separated start:end ROS deg sectors'),
     ('footprint_check_enabled', True, 'warn on /diagnostics when unmasked beam hits inside footprint'),
     ('footprint_margin_m', 0.0, 'extra margin (m) around chassis footprint for self-check'),
@@ -89,8 +88,6 @@ class LidarNode(Node):
         self.mask = parse_sectors(str(self.p['mask_sectors_deg']))
 
         self.pub = self.create_publisher(LaserScan, '/scan', 10)
-        echo2_topic = str(self.p['echo2_topic']).strip()
-        self.pub2 = self.create_publisher(LaserScan, echo2_topic, 10) if echo2_topic else None
         self.diag_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
 
         self.last_scan_time: float | None = None
@@ -158,19 +155,15 @@ class LidarNode(Node):
                     ranges = self.scans.add(pkt)
                     if ranges is not None:
                         intensities = list(self.scans.intensities or ())
-                        ranges2 = list(self.scans.ranges2 or ()) if self.scans.ranges2 else None
-                        intensities2 = list(self.scans.intensities2 or ()) if self.scans.intensities2 else None
                         snapshot = dict(self.p)
                         mask = list(self.mask)
                 if ranges is not None:
-                    self._publish_scan(ranges, intensities, ranges2, intensities2, snapshot, mask)
+                    self._publish_scan(ranges, intensities, snapshot, mask)
 
     def _publish_scan(
         self,
         ranges: list[float],
         intensities: list[float],
-        ranges2: list[float] | None,
-        intensities2: list[float] | None,
         params: dict,
         mask: list[tuple[float, float]],
     ) -> None:
@@ -198,9 +191,6 @@ class LidarNode(Node):
         stamp = self.get_clock().now().to_msg()
         try:
             self.pub.publish(self._build_scan_msg(stamp, period, masked_ranges, intensities, params))
-            if self.pub2 is not None and ranges2 is not None and intensities2 is not None:
-                masked2 = [float(r) for r in mask_ranges(ranges2, mask)]
-                self.pub2.publish(self._build_scan_msg(stamp, period, masked2, intensities2, params))
         except Exception:
             pass
 

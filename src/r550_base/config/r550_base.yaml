@@ -55,5 +55,4 @@ r550_base:
     min_battery_voltage: 10.5
     battery_hysteresis: 0.2
     battery_filter_time: 2.0
-    max_run_time: 0.0
     stop_frames_on_exit: 5

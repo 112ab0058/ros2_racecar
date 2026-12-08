@@ -11,7 +11,6 @@ r550_lidar:
     angle_offset_deg: 0.0
     range_offset_m: 0.036
     scan_timeout: 1.0
-    echo2_topic: 'scan_echo2'
     mask_sectors_deg: '168:181,184:222'
     footprint_check_enabled: true
     footprint_margin_m: 0.0

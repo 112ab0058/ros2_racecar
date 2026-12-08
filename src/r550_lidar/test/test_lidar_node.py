@@ -148,8 +148,8 @@ def _set_remote_param(executor: SingleThreadedExecutor, client, name: str, *,
 def test_lidar_node_interior_obstruction_warning_and_live_param_update(ros_context):
     master_fd, slave_fd = pty.openpty()
     slave_path = os.ttyname(slave_fd)
+    scans: list[LaserScan] = []
     diags: list[DiagnosticArray] = []
-    echo2_scans: list[LaserScan] = []
     stop_feed = threading.Event()
 
     def feed_pty():
@@ -166,7 +166,8 @@ def test_lidar_node_interior_obstruction_warning_and_live_param_update(ros_conte
     node = LidarNode(parameter_overrides=[('port', slave_path)])
     observer = Node('test_diag_observer')
     observer.create_subscription(DiagnosticArray, '/diagnostics', diags.append, 10)
-    observer.create_subscription(LaserScan, '/scan_echo2', echo2_scans.append, 10)
+    observer.create_subscription(LaserScan, '/scan', scans.append, 10)
+    assert not node.has_parameter('echo2_topic')
     param_client = observer.create_client(SetParameters, '/r550_lidar/set_parameters')
 
     executor = SingleThreadedExecutor()
@@ -179,7 +180,7 @@ def test_lidar_node_interior_obstruction_warning_and_live_param_update(ros_conte
         assert param_client.wait_for_service(timeout_sec=2.0)
         assert _spin_until(
             executor,
-            lambda: len(echo2_scans) >= 1 and any(
+            lambda: len(scans) >= 1 and any(
                 d.status and d.status[0].level == DiagnosticStatus.WARN for d in diags
             ),
             timeout_s=4.0,

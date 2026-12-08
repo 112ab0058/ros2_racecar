@@ -25,7 +25,6 @@ def _launch_nodes(context):
     params['use_sim_time'] = use_sim_time
     params['enable_commands'] = arg('enable_commands').lower() == 'true'
     params['max_vx'] = float(arg('max_vx'))
-    params['max_run_time'] = float(arg('max_run_time'))
     params['min_battery_voltage'] = float(arg('min_battery_voltage'))
     params['publish_tf'] = arg('publish_tf').lower() == 'true'
 
@@ -49,7 +48,6 @@ def _launch_nodes(context):
             'min_battery_voltage',
             'battery_hysteresis',
             'battery_filter_time',
-            'max_run_time',
         }
         sim_params = {k: v for k, v in params.items() if k in safety_keys}
         return [
@@ -81,7 +79,6 @@ def generate_launch_description():
         DeclareLaunchArgument('port', default_value=DEFAULT_PORT),
         DeclareLaunchArgument('enable_commands', default_value='false'),
         DeclareLaunchArgument('max_vx', default_value='0.3'),
-        DeclareLaunchArgument('max_run_time', default_value='0.0'),
         DeclareLaunchArgument('min_battery_voltage', default_value='10.5'),
         DeclareLaunchArgument('publish_tf', default_value='true'),
         OpaqueFunction(function=_launch_nodes),

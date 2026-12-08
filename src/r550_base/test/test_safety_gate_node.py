@@ -12,6 +12,7 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_share_directory
+from ament_index_python.resources import get_resource
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 import pytest
@@ -46,11 +47,15 @@ def _spin_until(executor, predicate, timeout=4.0):
 
 def test_settings_schema_manifest_discovered_via_ament_index():
     share_dir = pathlib.Path(get_package_share_directory('r550_base'))
-    schema_path = share_dir / 'settings_schema.yaml'
+    rel_path, prefix = get_resource('r550_settings_schema', 'r550_base')
+    schema_path = pathlib.Path(prefix) / 'share' / 'r550_base' / rel_path.strip()
+    assert schema_path == share_dir / 'config' / 'settings_schema.yaml'
+    assert (share_dir / 'settings_schema.yaml').is_file()
     assert schema_path.is_file(), f'Missing installed settings_schema.yaml at {schema_path}'
     schema = yaml.safe_load(schema_path.read_text(encoding='utf-8'))
     assert schema['group_id'] == 'base_safety'
     assert schema['node'] == '/r550_base'
+    assert 'max_run_time' not in (PKG_ROOT / 'config' / 'r550_base.yaml').read_text(encoding='utf-8')
     names = {field['name'] for field in schema['fields']}
     expected = {
         'enable_commands',
@@ -128,7 +133,25 @@ def test_sim_mode_launch_starts_r550_base_and_supports_param_tuning():
         proc.wait(timeout=5)
 
 
+def test_safety_gate_node_defaults_enable_commands_false():
+    from r550_base.safety_gate_node import SafetyGateNode
+
+    rclpy.init(domain_id=95)
+    node = None
+    try:
+        node = SafetyGateNode()
+        assert node.get_parameter('enable_commands').value is False
+        assert node.gate.enable_commands is False
+        assert not node.has_parameter('max_run_time')
+    finally:
+        if node is not None:
+            node.close()
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
 def test_safety_gate_node_ros_graph_arbitration_and_estop_reset():
+    from rclpy.parameter import Parameter
     from r550_base.safety_gate_node import SafetyGateNode
 
     rclpy.init(domain_id=95)
@@ -136,7 +159,9 @@ def test_safety_gate_node_ros_graph_arbitration_and_estop_reset():
     client_node = None
     executor = None
     try:
-        node = SafetyGateNode()
+        node = SafetyGateNode(
+            parameter_overrides=[Parameter('enable_commands', Parameter.Type.BOOL, True)]
+        )
         client_node = rclpy.create_node('test_safety_gate_client')
         executor = SingleThreadedExecutor()
         executor.add_node(node)

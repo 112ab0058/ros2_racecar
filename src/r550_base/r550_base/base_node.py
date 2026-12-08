@@ -7,10 +7,9 @@ import threading
 from typing import Any
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
-from geometry_msgs.msg import TransformStamped, Twist
+from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
-from r550_msgs.msg import SafetyHeartbeat, SafetyStatus
-from r550_msgs.srv import ResetEstop
+from r550_msgs.msg import SafetyStatus
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -19,6 +18,7 @@ from sensor_msgs.msg import BatteryState, Imu, LaserScan
 from tf2_ros import TransformBroadcaster
 
 from ._ros_common import (
+    SafetyGateRosMixin,
     apply_safety_param_updates,
     build_safety_gate,
     declare_safety_gate_params,
@@ -34,7 +34,7 @@ from .protocol import (
     encode_command,
     stop_command,
 )
-from .safety_gate import BLOCK_CMD_TIMEOUT, BLOCK_NONE, BLOCK_NOT_AUTHORIZED, SOURCE_AUTONOMOUS, SOURCE_TELEOP
+from .safety_gate import BLOCK_CMD_TIMEOUT, BLOCK_NONE, BLOCK_NOT_AUTHORIZED
 from .zupt import GyroBias, ScanStill
 
 UNUSED_COVARIANCE = 1.0e6
@@ -114,7 +114,7 @@ class SerialPortWorker:
             self.ser.close()
 
 
-class R550BaseNode(Node):
+class R550BaseNode(SafetyGateRosMixin, Node):
     """L1 C30D hardware driver enforcing Safety Gate and ZUPT + ScanStill."""
 
     def __init__(self, node_name: str = 'r550_base', *, parameter_overrides=None) -> None:
@@ -155,7 +155,6 @@ class R550BaseNode(Node):
         self._write_error: str | None = None
         self._frames_sent = 0
         self._ever_commands_enabled = bool(self.gate.enable_commands)
-        self._last_block_reason: str | None = None
         self._closed = False
 
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
@@ -170,11 +169,7 @@ class R550BaseNode(Node):
         if scan_topic:
             self.create_subscription(LaserScan, scan_topic, self._on_scan, qos_profile_sensor_data)
 
-        self.create_subscription(Twist, '/cmd_vel_teleop', self._on_teleop_cmd, 10)
-        self.create_subscription(Twist, '/cmd_vel_nav', self._on_nav_cmd, 10)
-        self.create_subscription(SafetyHeartbeat, '/safety/heartbeat', self._on_heartbeat, 10)
-        self.create_service(ResetEstop, '/safety/reset_estop', self._on_reset_estop)
-        self.add_on_set_parameters_callback(self._on_set_parameters)
+        self._register_safety_interfaces()
 
         self.serial_worker = SerialPortWorker(
             str(self.p['port']),
@@ -205,34 +200,6 @@ class R550BaseNode(Node):
         now = node_monotonic_time(self)
         with self._lock:
             self.scan_still.add(now, msg.ranges)
-
-    def _on_teleop_cmd(self, msg: Twist) -> None:
-        with self._lock:
-            self.gate.set_cmd(SOURCE_TELEOP, node_monotonic_time(self), msg.linear.x, msg.angular.z)
-
-    def _on_nav_cmd(self, msg: Twist) -> None:
-        with self._lock:
-            self.gate.set_cmd(
-                SOURCE_AUTONOMOUS, node_monotonic_time(self), msg.linear.x, msg.angular.z
-            )
-
-    def _on_heartbeat(self, msg: SafetyHeartbeat) -> None:
-        with self._lock:
-            self.gate.set_heartbeat(
-                node_monotonic_time(self),
-                msg.mode,
-                strict_hold=msg.strict_hold,
-                source=msg.source,
-            )
-
-    def _on_reset_estop(
-        self, req: ResetEstop.Request, resp: ResetEstop.Response
-    ) -> ResetEstop.Response:
-        with self._lock:
-            ok, message = self.gate.reset_estop(req.reason)
-        resp.success = ok
-        resp.message = message
-        return resp
 
     def _on_set_parameters(self, parameters):
         with self._lock:
@@ -296,12 +263,7 @@ class R550BaseNode(Node):
                 stamp, decision, gyro_bias_ready=bias_ready, gyro_bias_z=bias_z
             )
         )
-        if decision.block_reason != self._last_block_reason:
-            self.get_logger().info(
-                f'safety_gate state: mode={decision.mode} source={decision.active_source} '
-                f'block={decision.block_reason}'
-            )
-            self._last_block_reason = decision.block_reason
+        self._log_block_transition(decision)
 
     def _publish_odom(self, stamp, x: float, y: float, yaw: float, vx: float, wz: float) -> None:
         qx, qy, qz, qw = quaternion_from_yaw(yaw)
