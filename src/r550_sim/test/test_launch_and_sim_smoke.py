@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import io
 import math
 import os
@@ -229,3 +230,110 @@ def test_headless_gazebo_smoke_topics_and_cmd_vel_safe() -> None:
             except ProcessLookupError:
                 pass
             proc.wait(timeout=5)
+
+
+def _load_sim_launch_module():
+    spec = importlib.util.spec_from_file_location('r550_sim_launch', LAUNCH_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_has_gui_display_detection(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _load_sim_launch_module()
+
+    # Empty env -> False
+    assert mod.has_gui_display({}) is False
+
+    # Missing X11 socket and missing Wayland socket -> False
+    assert mod.has_gui_display({'DISPLAY': ':99'}) is False
+    assert (
+        mod.has_gui_display(
+            {'WAYLAND_DISPLAY': 'wayland-99', 'XDG_RUNTIME_DIR': str(tmp_path)}
+        )
+        is False
+    )
+
+    # Valid X11 socket (with optional .screen suffix) -> True
+    real_exists = pathlib.Path.exists
+
+    def _fake_x11_exists(self: pathlib.Path) -> bool:
+        if str(self) == '/tmp/.X11-unix/X0':
+            return True
+        return real_exists(self)
+
+    monkeypatch.setattr(pathlib.Path, 'exists', _fake_x11_exists)
+    assert mod.has_gui_display({'DISPLAY': ':0'}) is True
+    assert mod.has_gui_display({'DISPLAY': ':0.1'}) is True
+    assert mod.has_gui_display({'DISPLAY': ':99'}) is False
+
+    # Remote DISPLAY host before ':' -> True
+    assert mod.has_gui_display({'DISPLAY': '192.168.1.50:0'}) is True
+
+    # Valid Wayland socket under XDG_RUNTIME_DIR -> True
+    wayland_sock = tmp_path / 'wayland-0'
+    wayland_sock.touch()
+    assert (
+        mod.has_gui_display(
+            {'WAYLAND_DISPLAY': 'wayland-0', 'XDG_RUNTIME_DIR': str(tmp_path)}
+        )
+        is True
+    )
+
+
+def test_sim_actions_falls_back_to_headless_when_no_display(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo
+
+    mod = _load_sim_launch_module()
+    monkeypatch.delenv('DISPLAY', raising=False)
+    monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
+    monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+
+    ld = mod.generate_launch_description()
+    ctx = LaunchContext()
+    for entity in ld.entities:
+        if isinstance(entity, DeclareLaunchArgument):
+            entity.execute(ctx)
+    ctx.launch_configurations['headless'] = 'false'
+
+    actions = mod._sim_actions(ctx)
+    log_msgs = [
+        ''.join(part.perform(ctx) for part in a.msg)
+        for a in actions
+        if isinstance(a, LogInfo)
+    ]
+    assert any('--headless-rendering' in msg and '/tmp/.X11-unix' in msg for msg in log_msgs)
+
+    def _eval(val) -> str:
+        if isinstance(val, str):
+            return val
+        return ''.join(p.perform(ctx) if hasattr(p, 'perform') else str(p) for p in val)
+
+    includes = [a for a in actions if isinstance(a, IncludeLaunchDescription)]
+    assert len(includes) == 1
+    gz_args_vals = [
+        _eval(val)
+        for key, val in includes[0].launch_arguments
+        if _eval(key) == 'gz_args'
+    ]
+    assert len(gz_args_vals) == 1
+    assert gz_args_vals[0].startswith('-r -s --headless-rendering ')
+
+    # When a display socket IS available, headless:=false keeps GUI mode ('-r ')
+    monkeypatch.setenv('DISPLAY', '192.168.1.50:0')
+    gui_actions = mod._sim_actions(ctx)
+    gui_includes = [a for a in gui_actions if isinstance(a, IncludeLaunchDescription)]
+    assert len(gui_includes) == 1
+    gui_gz_args = [
+        _eval(val)
+        for key, val in gui_includes[0].launch_arguments
+        if _eval(key) == 'gz_args'
+    ]
+    assert len(gui_gz_args) == 1
+    assert gui_gz_args[0].startswith('-r ')
+    assert '--headless-rendering' not in gui_gz_args[0]
+

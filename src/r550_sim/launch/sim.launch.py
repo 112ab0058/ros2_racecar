@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
+from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
@@ -11,6 +13,7 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
+    LogInfo,
     OpaqueFunction,
     SetEnvironmentVariable,
 )
@@ -82,6 +85,26 @@ def _world_name_from_sdf(world_path: str) -> str:
     return world_el.attrib['name']
 
 
+def has_gui_display(env: Mapping[str, str] | None = None) -> bool:
+    """Return True if a reachable X11 or Wayland display socket is configured."""
+    env_map = os.environ if env is None else env
+    display = (env_map.get('DISPLAY') or '').strip()
+    if display and ':' in display:
+        host, _, rest = display.partition(':')
+        if host:
+            return True
+        disp_num = rest.split('.', 1)[0]
+        if disp_num and Path(f'/tmp/.X11-unix/X{disp_num}').exists():
+            return True
+
+    wayland = (env_map.get('WAYLAND_DISPLAY') or '').strip()
+    xdg_runtime = (env_map.get('XDG_RUNTIME_DIR') or '').strip()
+    if wayland and xdg_runtime and (Path(xdg_runtime) / wayland).exists():
+        return True
+
+    return False
+
+
 def _sim_actions(context) -> list:
     share_dir = get_package_share_directory('r550_sim')
     desc_share = get_package_share_directory('r550_description')
@@ -91,6 +114,19 @@ def _sim_actions(context) -> list:
     world_name = _world_name_from_sdf(world_path)
 
     headless = arg['headless'].lower() == 'true'
+    extra_actions: list = []
+    if not headless and not has_gui_display():
+        headless = True
+        extra_actions.append(
+            LogInfo(
+                msg=(
+                    'headless:=false requested, but no X11 (/tmp/.X11-unix) or Wayland '
+                    'display socket is available in the container (WSLg GUI requires '
+                    'running via WSL with /tmp/.X11-unix mounted). Falling back cleanly '
+                    'to -r -s --headless-rendering.'
+                )
+            )
+        )
     gz_flags = '-r -s --headless-rendering ' if headless else '-r '
     if arg['seed']:
         gz_flags += f"--seed {int(arg['seed'])} "
@@ -176,6 +212,7 @@ def _sim_actions(context) -> list:
     )
 
     actions: list = [
+        *extra_actions,
         gz_sim,
         spawn_car,
         *spawn_obstacles,
