@@ -1,0 +1,213 @@
+<?xml version="1.0"?>
+<!--
+  WHEELTEC R550 mini akm URDF & static sensor TF tree (REP-103: +x forward, +y left, +z up).
+
+  Origin convention:
+    base_link = center of the rear axle at wheel-axle height (z = 0.035 m above ground).
+    Chassis box 0.271 x 0.12 x 0.06 m centered at x = 0.1045 m -> [-0.031, +0.240] m.
+    Wheelbase = 0.144 m (front wheels at x = +0.144 m).
+    Track width = 0.162 m (left/right wheels at y = +/-0.081 m).
+    Wheel radius = 0.035 m, width = 0.028 m.
+
+  TF tree below base_link (all fixed joints for static robot_state_publisher):
+    odom -> base_link -+-> base_footprint         (0, 0, -0.035)
+                       +-> rear_left_wheel_link   (0, +0.081, 0)
+                       +-> rear_right_wheel_link  (0, -0.081, 0)
+                       +-> front_left_wheel_link  (0.144, +0.081, 0)
+                       +-> front_right_wheel_link (0.144, -0.081, 0)
+                       +-> laser_link -> laser    (0.13, 0, 0.115)
+                       +-> imu_link               (0, 0, 0)
+                       +-> camera_link -> camera_optical_frame
+-->
+<robot name="r550_mini_akm">
+
+  <material name="r550_chassis">
+    <color rgba="0.25 0.27 0.30 1.0"/>
+  </material>
+  <material name="r550_wheel">
+    <color rgba="0.10 0.10 0.10 1.0"/>
+  </material>
+  <material name="r550_lidar">
+    <color rgba="0.15 0.35 0.65 1.0"/>
+  </material>
+  <material name="r550_camera">
+    <color rgba="0.18 0.18 0.22 1.0"/>
+  </material>
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0.1045 0 0.03" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.271 0.12 0.06"/>
+      </geometry>
+      <material name="r550_chassis"/>
+    </visual>
+    <collision>
+      <origin xyz="0.1045 0 0.03" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.271 0.12 0.06"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Ground projection of base_link (rear axle height = 0.035 m) -->
+  <link name="base_footprint"/>
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_footprint"/>
+    <origin xyz="0 0 -0.035" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Wheels: wheelbase 0.144 m, track width 0.162 m, radius 0.035 m, width 0.028 m -->
+  <link name="rear_left_wheel_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+      <material name="r550_wheel"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="rear_left_wheel_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_left_wheel_link"/>
+    <origin xyz="0 0.081 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="rear_right_wheel_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+      <material name="r550_wheel"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="rear_right_wheel_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_right_wheel_link"/>
+    <origin xyz="0 -0.081 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="front_left_wheel_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+      <material name="r550_wheel"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_left_wheel_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="front_left_wheel_link"/>
+    <origin xyz="0.144 0.081 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="front_right_wheel_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+      <material name="r550_wheel"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.028"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_right_wheel_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="front_right_wheel_link"/>
+    <origin xyz="0.144 -0.081 0" rpy="0 0 0"/>
+  </joint>
+
+  <!--
+    LSLIDAR N10P: scan plane 0.15 m above floor (0.15 - 0.035 = 0.115 m above base_link),
+    0.13 m ahead of rear axle, centered on y = 0. Driver outputs ROS CCW (+x forward).
+    Alias frame 'laser' at identity supports sensors/tools expecting frame_id 'laser'.
+  -->
+  <link name="laser_link">
+    <visual>
+      <origin xyz="0 0 -0.015" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.04"/>
+      </geometry>
+      <material name="r550_lidar"/>
+    </visual>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_link"/>
+    <origin xyz="0.13 0 0.115" rpy="0 0 0"/>
+  </joint>
+
+  <link name="laser"/>
+  <joint name="laser_frame_joint" type="fixed">
+    <parent link="laser_link"/>
+    <child link="laser"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ICM20948 IMU on C30D (axes assumed aligned with base_link) -->
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!--
+    C70 USB camera extrinsics (2026-11-12 checkerboard calibration):
+      x = 0.20 m ahead of rear axle (4 cm behind front bumper at +0.24 m)
+      y = 0.0 m (assumed centered)
+      z = 0.1029 m above floor - 0.035 m axle height = 0.0679 m above base_link
+      roll_deg = -0.55 (right side down -> +0.55 deg = +0.00959931 rad in REP-103)
+      pitch_down_deg = -0.51 (tilted 0.51 deg up -> -0.00890118 rad in REP-103)
+      yaw_deg = +1.43 (turned left -> +0.02495821 rad in REP-103)
+  -->
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.02 0.04 0.02"/>
+      </geometry>
+      <material name="r550_camera"/>
+    </visual>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.20 0 0.0679" rpy="0.00959931 -0.00890118 0.02495821"/>
+  </joint>
+
+  <!-- ROS optical frame convention: +X right, +Y down, +Z forward -->
+  <link name="camera_optical_frame"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_frame"/>
+    <origin xyz="0 0 0" rpy="-1.57079632679 0 -1.57079632679"/>
+  </joint>
+
+</robot>
