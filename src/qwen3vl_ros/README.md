@@ -87,13 +87,23 @@ flowchart LR
 
 ### 3.1 一次性環境安裝（`tools/real/orin_setup_vlm.sh`）
 
-1. 先從 Windows 將程式與腳本同步至 Orin（`deploy.cmd` 或 `deploy.sh` 會透過 `orin_build.sh` 將 `qwen3vl_interfaces`、`qwen3vl_ros` 與 `tools/real/orin_*.sh` 部署到 `~/racecar_ws`；`orin_build.sh` 亦會在 `/opt/venv` 存在時自動掛入 `PYTHONPATH` 完成編譯）。
+1. 先將程式與腳本同步至 Orin 的 `~/racecar_ws`（二選一）：
+   - **Windows 打包推送（預設）**：在 Windows 執行 `tools\real\deploy.cmd`（或 `bash tools/real/deploy.sh`），透過 `orin_build.sh` 同步實車／VLM 套件與 `tools/real/orin_*.sh` 至 `~/racecar_ws` 並編譯（`/opt/venv` 存在時會自動掛入 `PYTHONPATH`）。
+   - **Orin 端直接 Git 拉取建置**（在 **Orin** 上執行，獨立存放於 `~/ros2_racecar_git`，勿與 `~/racecar_ws` 或 `~/ros2_ws` 重疊）：
+     ```bash
+     # 初次抓取倉庫並抽出 9 個實車／VLM 套件至 ~/racecar_ws 編譯（排除 wro2026_sim）
+     git clone -b real/r550-vlm https://github.com/112ab0058/ros2_racecar.git ~/ros2_racecar_git
+     bash ~/ros2_racecar_git/tools/real/orin_git_build.sh
+
+     # 之後在 Orin 上拉取更新並重新抽出編譯：
+     bash ~/ros2_racecar_git/tools/real/orin_git_build.sh --pull
+     ```
 2. 在 Orin 上執行一次性 VLM 原生環境安裝腳本（需明確帶入 `CONFIRM_VLM_SETUP=YES`）：
    ```bash
    CONFIRM_VLM_SETUP=YES bash ~/racecar_ws/tools/orin_setup_vlm.sh
    ```
    （Repo 原始檔位置：`tools/real/orin_setup_vlm.sh`。）該腳本會依序確認／安裝系統相依（如 `python3-venv`、`python3-opencv` 等，無 `cv_bridge` 與 `usb_cam`）、設定 `OLLAMA_CONTEXT_LENGTH=4096` 與 `OLLAMA_KEEP_ALIVE=-1` 的 Ollama `systemd` 服務、拉取 `qwen3-vl:2b-instruct-q8_0`，並建立 `--system-site-packages` 的 `/opt/venv`（安裝 `openai`、`pillow`、`gradio`）。
-3. 安裝完成後重新部署或重新編譯一次 `~/racecar_ws`，確認 `qwen3vl_interfaces` 與 `qwen3vl_ros` 建置成功。
+3. 安裝完成後重新執行一次 `deploy.cmd` 或在 Orin 執行 `bash ~/ros2_racecar_git/tools/real/orin_git_build.sh`（讓 `colcon build` 吃到 `/opt/venv`），確認 `qwen3vl_interfaces` 與 `qwen3vl_ros` 建置成功。
 
 ### 3.2 實車兩種使用情境
 
