@@ -1,0 +1,24 @@
+r550_mission:
+  ros__parameters:
+    use_sim_time: false
+    status_rate_hz: 10.0
+    target_laps: 2
+    direction: "auto"
+    lookahead_dist_m: 0.85
+    wall_margin_m: 0.16
+    visual_events_enabled: false
+    goal_refresh_dist_m: 0.45
+    goal_shift_threshold_m: 0.25
+    goal_min_update_period_s: 0.35
+    start_gate_radius_m: 0.30
+    start_exit_radius_m: 0.45
+    min_lap_distance_m: 2.4
+    min_lap_angle_rad: 4.5
+    finish_tolerance_m: 0.15
+    visual_clear_timeout_s: 1.2
+    visual_lateral_shift_m: 0.13
+    min_visual_area: 0.0
+    nav_stall_timeout_sec: 8.0
+    reset_service_timeout_sec: 1.0
+    map_frame: "map"
+    base_frame: "base_link"
