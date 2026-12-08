@@ -164,13 +164,15 @@ def test_nav2_ackermann_and_costmap_invariants() -> None:
 
 
 def test_bt_xml_has_zero_spin_nodes() -> None:
-    """Ackermann BT XML must parse cleanly and contain zero <Spin> nodes."""
+    """Ackermann BT XML must parse cleanly and contain zero <Spin> or <BackUp> nodes."""
     bt_path = CONFIG_DIR / 'bt_r550_nav_to_pose.xml'
     assert bt_path.is_file(), f'Missing BT XML: {bt_path}'
     tree = ET.parse(bt_path)
     root = tree.getroot()
     spin_nodes = [el for el in root.iter() if el.tag.lower() == 'spin']
     assert spin_nodes == [], f'Ackermann BT must never contain <Spin>: {spin_nodes}'
+    backup_nodes = [el for el in root.iter() if el.tag.lower() == 'backup']
+    assert backup_nodes == [], f'Ackermann BT must never contain <BackUp>: {backup_nodes}'
 
 
 def test_settings_schema_manifest_contract() -> None:

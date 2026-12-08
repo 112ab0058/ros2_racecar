@@ -1,6 +1,6 @@
 <!--
   R550 Ackermann NavigateToPose Behavior Tree (ROS 2 Jazzy).
-  Strictly omits Spin recovery (Ackermann vehicles cannot turn in place).
+  Strictly omits Spin (cannot turn in place) and BackUp (rear lidar occlusion).
 -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -37,8 +37,7 @@
               <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
               <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
             </Sequence>
-            <Wait wait_duration="2.0"/>
-            <BackUp backup_dist="0.12" backup_speed="0.10" error_code_id="{backup_code_id}"/>
+            <Wait wait_duration="1.5"/>
           </RoundRobin>
         </ReactiveFallback>
       </Sequence>
