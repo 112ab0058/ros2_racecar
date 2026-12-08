@@ -64,7 +64,8 @@ export function notifyStopReason(code, activeMode) {
   stopRepeat = normalized === lastStopCode ? stopRepeat + 1 : 1;
   lastStopCode = normalized;
   // Trigger on second consecutive observation so transient startup blips are suppressed.
-  if (stopRepeat === 2 && (activeMode === "AUTONOMOUS" || normalized === "ESTOP" || normalized === "DONE")) {
-    playAlarm(normalized === "DONE");
+  const isDone = normalized === "DONE" || normalized === "COMPLETED";
+  if (stopRepeat === 2 && (activeMode === "AUTONOMOUS" || normalized === "ESTOP" || isDone)) {
+    playAlarm(isDone);
   }
 }
