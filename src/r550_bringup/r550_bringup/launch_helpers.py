@@ -67,6 +67,12 @@ def apply_node_arg_overrides(
     return out
 
 
+def launch_arg_was_provided(context: Any, name: str) -> bool:
+    """Return True when `name:=value` appears on the ros2 launch command line."""
+    prefix = f'{name}:='
+    return any(str(token).startswith(prefix) for token in getattr(context, 'argv', ()) or ())
+
+
 def optional_include_launch(
     package_name: str,
     rel_launch_path: str,

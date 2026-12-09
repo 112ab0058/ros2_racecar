@@ -1,4 +1,4 @@
-.scratch/worktrees/
+.scratch/
 __pycache__/
 *.pyc
 build/

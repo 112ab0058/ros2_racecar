@@ -275,6 +275,19 @@ fields:
         rclpy.try_shutdown()
 
 
+def test_real_r550_hsv_schema_is_discovered_with_preview(tmp_path: Path) -> None:
+    """The :9443 console discovers r550_hsv without any r550_web code change."""
+    registry = SchemaRegistry(var_dir=tmp_path, use_ament_index=True)
+    groups = {group["group_id"]: group for group in registry.discover()}
+    assert "hsv" in groups
+    group = groups["hsv"]
+    assert group["package"] == "r550_hsv"
+    assert group["node"] == "/r550_hsv"
+    assert group["preview_image_topic"] == "/hsv/debug/compressed"
+    field_names = {field["name"] for field in group["fields"]}
+    assert {"red_hue2_min", "red_hue2_max", "green_min_area_px", "pink_val_max"} <= field_names
+
+
 def test_schema_groups_sync_nodes_and_sim_node_fallback(tmp_path: Path) -> None:
     extra_dir = tmp_path / "schemas"
     nav_dir = extra_dir / "fake_nav"

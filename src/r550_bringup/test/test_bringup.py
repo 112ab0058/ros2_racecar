@@ -222,10 +222,12 @@ def _load_launch_module(filename: str):
 def _expand_launch_actions(
     launch_filename: str,
     overrides: dict[str, str] | None = None,
+    *,
+    argv: list[str] | None = None,
 ) -> list:
     mod = _load_launch_module(launch_filename)
     ld = mod.generate_launch_description()
-    ctx = LaunchContext()
+    ctx = LaunchContext(argv=argv or [])
     for entity in ld.entities:
         if isinstance(entity, DeclareLaunchArgument):
             val = (
@@ -305,6 +307,7 @@ def test_real_stack_show_args_and_missing_sim_isolation(
         'overrides_file',
         'enable_commands',
         'launch_camera',
+        'launch_hsv',
         'launch_vlm',
         'vlm_paused',
         'launch_web',
@@ -328,6 +331,8 @@ def test_real_stack_show_args_and_missing_sim_isolation(
     assert 'lidar.launch.py' in includes
     assert includes['navigation.launch.py']['use_sim_time'] == 'false'
     assert includes['mission.launch.py']['use_sim_time'] == 'false'
+    assert includes['hsv.launch.py']['use_sim_time'] == 'false'
+    assert includes['hsv.launch.py']['overrides_file'] == ''
     assert includes['vlm.launch.py']['paused'] == 'true'
     assert includes['vlm.launch.py']['use_sim_time'] == 'false'
     assert 'web.launch.py' not in includes
@@ -346,12 +351,50 @@ def test_real_stack_show_args_and_missing_sim_isolation(
     monkeypatch.setenv('AMENT_PREFIX_PATH', f'{fake_web}:{env_no_sim["AMENT_PREFIX_PATH"]}')
     actions_custom = _expand_launch_actions(
         'real_stack.launch.py',
-        {'launch_camera': 'false', 'launch_web': 'true', 'launch_vlm': 'false'},
+        {'launch_camera': 'false', 'launch_web': 'true', 'launch_vlm': 'false', 'launch_hsv': 'false'},
     )
     includes_custom, nodes_custom = _extract_includes_and_nodes(actions_custom, ctx)
     assert [n for n in nodes_custom if n.node_package == 'usb_cam'] == []
     assert 'vlm.launch.py' not in includes_custom
+    assert 'hsv.launch.py' not in includes_custom
     assert 'web.launch.py' in includes_custom
+
+
+def test_real_stack_enable_commands_override_and_cli_precedence(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """overrides.yaml applies enable_commands unless the CLI explicitly forces the arg."""
+    var_cfg = tmp_path / 'var' / 'config'
+    var_cfg.mkdir(parents=True)
+    ovr = var_cfg / 'overrides.yaml'
+    ovr.write_text(
+        yaml.safe_dump({
+            '/r550_base': {'ros__parameters': {'enable_commands': True}},
+        }),
+        encoding='utf-8',
+    )
+    monkeypatch.setenv('R550_VAR_DIR', str(tmp_path / 'var'))
+
+    actions = _expand_launch_actions('real_stack.launch.py')
+    ctx = LaunchContext()
+    includes, _ = _extract_includes_and_nodes(actions, ctx)
+    assert includes['base.launch.py']['enable_commands'] == 'true'
+
+    # Explicit command-line override is never replaced by the persisted value.
+    actions_cli = _expand_launch_actions(
+        'real_stack.launch.py',
+        {'enable_commands': 'false'},
+        argv=['enable_commands:=false'],
+    )
+    includes_cli, _ = _extract_includes_and_nodes(actions_cli, ctx)
+    assert includes_cli['base.launch.py']['enable_commands'] == 'false'
+
+    # No override file and no CLI override -> strict safe default.
+    ovr.unlink()
+    actions_default = _expand_launch_actions('real_stack.launch.py')
+    includes_default, _ = _extract_includes_and_nodes(actions_default, ctx)
+    assert includes_default['base.launch.py']['enable_commands'] == 'false'
 
 
 def test_sim_stack_show_args_overrides_and_vlm_paused_default(
@@ -373,6 +416,7 @@ def test_sim_stack_show_args_overrides_and_vlm_paused_default(
         'y',
         'yaw',
         'overrides_file',
+        'launch_hsv',
         'launch_vlm',
         'vlm_paused',
         'launch_web',
@@ -429,6 +473,8 @@ def test_sim_stack_show_args_overrides_and_vlm_paused_default(
 
     assert includes['vlm.launch.py']['use_sim_time'] == 'true'
     assert includes['vlm.launch.py']['paused'] == 'true'
+    assert includes['hsv.launch.py']['use_sim_time'] == 'true'
+    assert includes['hsv.launch.py']['overrides_file'] == str(ovr)
 
     # Explicit override vlm_paused:=false propagates
     actions_unpaused = _expand_launch_actions('sim_stack.launch.py', {'vlm_paused': 'false'})

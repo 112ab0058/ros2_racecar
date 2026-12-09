@@ -12,6 +12,7 @@ from launch_ros.actions import Node, SetParametersFromFile
 
 from r550_bringup.launch_helpers import (
     apply_node_arg_overrides,
+    launch_arg_was_provided,
     load_node_overrides,
     optional_include_launch,
     resolve_overrides_file,
@@ -57,11 +58,14 @@ def _real_stack_actions(context) -> list:
         },
         node_overrides.get('r550_base', {}),
         {
+            'enable_commands': 'enable_commands',
             'max_vx': 'max_vx',
             'min_battery_voltage': 'min_battery_voltage',
             'port': 'port',
         },
     )
+    if launch_arg_was_provided(context, 'enable_commands'):
+        base_args['enable_commands'] = arg['enable_commands']
     actions.append(
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -149,6 +153,15 @@ def _real_stack_actions(context) -> list:
             )
         )
 
+    if arg['launch_hsv'].lower() == 'true':
+        actions.extend(
+            optional_include_launch(
+                'r550_hsv',
+                os.path.join('launch', 'hsv.launch.py'),
+                {'use_sim_time': 'false', 'overrides_file': overrides_file},
+            )
+        )
+
     if arg['launch_web'].lower() == 'true':
         actions.extend(
             optional_include_launch(
@@ -197,6 +210,11 @@ def generate_launch_description() -> LaunchDescription:
             'vlm_paused',
             default_value='true',
             description='Start r550_vlm paused to avoid VRAM allocation on startup.',
+        ),
+        DeclareLaunchArgument(
+            'launch_hsv',
+            default_value='true',
+            description='Include r550_hsv color detection node if installed.',
         ),
         DeclareLaunchArgument(
             'launch_web',

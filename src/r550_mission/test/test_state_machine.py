@@ -585,3 +585,236 @@ def test_finish_stop_nav_aborted_completes_cleanly():
     assert out_aborted.stop_reason == 'COMPLETED'
     assert out_aborted.goal_to_send is None
     assert out_aborted.cancel_nav_goal is True
+
+
+def _teleop_safety() -> SafetySnapshot:
+    return SafetySnapshot(
+        mode=OUTER_TELEOP,
+        block_reason='NONE',
+        authorized=True,
+        estop_latched=False,
+        low_voltage_tripped=False,
+    )
+
+
+def test_teleop_takeover_cancels_navigation_and_never_nav_stalls():
+    """AUTONOMOUS -> TELEOP takeover cancels Nav2, and a long manual hold never latches NAV_STALL."""
+    grid = _make_track_grid()
+    pose = Pose2D(-0.50, -0.50, 0.0)
+
+    sm = MissionStateMachine(nav_stall_timeout_sec=3.0)
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=2, direction='ccw', visual_events_enabled=False)
+    out_cruise = sm.step(
+        0.0,
+        grid=grid,
+        pose=pose,
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out_cruise.outer_mode == OUTER_AUTONOMOUS
+    assert out_cruise.inner_state == INNER_CRUISE_LAP
+
+    out_takeover = sm.step(
+        0.2,
+        grid=grid,
+        pose=pose,
+        safety=_teleop_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_takeover.outer_mode == OUTER_TELEOP
+    assert out_takeover.inner_state == INNER_NONE
+    assert out_takeover.cancel_nav_goal is True
+    assert out_takeover.goal_to_send is None
+
+    # Hold teleop far beyond the stall threshold without moving: no NAV_STALL ESTOP.
+    for step in range(1, 16):
+        out_hold = sm.step(
+            0.2 + step * 1.0,
+            grid=grid,
+            pose=pose,
+            safety=_teleop_safety(),
+            detections=(),
+            nav_state=NAV_ACTIVE,
+            reset_done=True,
+        )
+        assert out_hold.outer_mode == OUTER_TELEOP
+        assert out_hold.inner_state == INNER_NONE
+        assert out_hold.stop_reason != 'NAV_STALL'
+
+    # Releasing teleop makes the safety gate publish IDLE -> mission follows back to IDLE.
+    out_release = sm.step(
+        20.0,
+        grid=grid,
+        pose=pose,
+        safety=_healthy_safety(OUTER_IDLE),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_release.outer_mode == OUTER_IDLE
+    assert out_release.inner_state == INNER_NONE
+    assert out_release.cancel_nav_goal is False
+
+
+def test_idle_follows_safety_teleop_and_back():
+    sm = MissionStateMachine()
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm.step(
+        0.0,
+        grid=_make_track_grid(),
+        pose=Pose2D(-0.50, -0.50, 0.0),
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    sm.set_mode(OUTER_IDLE)
+
+    out_teleop = sm.step(
+        1.0,
+        grid=None,
+        pose=None,
+        safety=_teleop_safety(),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out_teleop.outer_mode == OUTER_TELEOP
+    assert out_teleop.inner_state == INNER_NONE
+
+    out_idle = sm.step(
+        2.0,
+        grid=None,
+        pose=None,
+        safety=_healthy_safety(OUTER_IDLE),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out_idle.outer_mode == OUTER_IDLE
+    assert out_idle.inner_state == INNER_NONE
+
+
+def test_arm_from_idle_follows_immediate_teleop_without_trust_skip():
+    """Arming from IDLE trusts the next SafetyStatus immediately, even if TELEOP."""
+    sm = MissionStateMachine()
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+
+    out = sm.step(
+        0.0,
+        grid=None,
+        pose=None,
+        safety=_teleop_safety(),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out.outer_mode == OUTER_TELEOP
+    assert out.inner_state == INNER_NONE
+
+
+def test_arm_from_teleop_ignores_one_stale_teleop_snapshot():
+    """A stale TELEOP SafetyStatus right after arming from TELEOP must not drop AUTONOMOUS."""
+    sm = MissionStateMachine()
+    assert sm.set_mode(OUTER_TELEOP)[0] is True
+    assert sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw')[0] is True
+
+    out_stale = sm.step(
+        0.0,
+        grid=None,
+        pose=None,
+        safety=_teleop_safety(),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out_stale.outer_mode == OUTER_AUTONOMOUS
+
+    out_auto = sm.step(
+        0.1,
+        grid=None,
+        pose=None,
+        safety=_healthy_safety(),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out_auto.outer_mode == OUTER_AUTONOMOUS
+    assert out_auto.inner_state == INNER_START_INIT
+
+
+def test_arm_from_teleop_guard_expires_after_a_non_teleop_snapshot():
+    """After a non-TELEOP snapshot, a later TELEOP status is a real takeover."""
+    sm = MissionStateMachine()
+    assert sm.set_mode(OUTER_TELEOP)[0] is True
+    assert sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw')[0] is True
+
+    out_idle = sm.step(
+        0.0,
+        grid=None,
+        pose=None,
+        safety=_healthy_safety(OUTER_IDLE),
+        detections=(),
+        nav_state=NAV_IDLE,
+        reset_done=True,
+    )
+    assert out_idle.outer_mode == OUTER_AUTONOMOUS
+
+    out_teleop = sm.step(
+        1.0,
+        grid=None,
+        pose=None,
+        safety=_teleop_safety(),
+        detections=(),
+        nav_state=NAV_ACTIVE,
+        reset_done=True,
+    )
+    assert out_teleop.outer_mode == OUTER_TELEOP
+    assert out_teleop.inner_state == INNER_NONE
+    assert out_teleop.cancel_nav_goal is True
+
+
+def test_reset_estop_refused_while_low_voltage_or_feedback_fault_active():
+    grid = _make_track_grid()
+    pose = Pose2D(-0.50, -0.50, 0.0)
+
+    sm = MissionStateMachine()
+    sm.set_mode(OUTER_AUTONOMOUS, target_laps=1, direction='ccw', visual_events_enabled=False)
+    sm.step(0.0, grid=grid, pose=pose, safety=_healthy_safety(), detections=(), nav_state=NAV_IDLE, reset_done=True)
+
+    low_voltage = SafetySnapshot(
+        mode=OUTER_AUTONOMOUS,
+        block_reason='LOW_VOLTAGE',
+        authorized=True,
+        estop_latched=False,
+        low_voltage_tripped=True,
+    )
+    out_lv = sm.step(
+        0.5, grid=grid, pose=pose, safety=low_voltage, detections=(), nav_state=NAV_ACTIVE, reset_done=True
+    )
+    assert out_lv.outer_mode == OUTER_ESTOP
+
+    ok_lv, msg_lv = sm.reset_estop(low_voltage)
+    assert ok_lv is False
+    assert 'LOW_VOLTAGE' in msg_lv
+    assert sm.outer_mode == OUTER_ESTOP
+
+    feedback_fault = SafetySnapshot(
+        mode=OUTER_AUTONOMOUS,
+        block_reason='FEEDBACK_TIMEOUT',
+        authorized=True,
+        estop_latched=False,
+        low_voltage_tripped=False,
+    )
+    ok_fb, msg_fb = sm.reset_estop(feedback_fault)
+    assert ok_fb is False
+    assert 'FEEDBACK_TIMEOUT' in msg_fb
+    assert sm.outer_mode == OUTER_ESTOP
+
+    ok_clear, _ = sm.reset_estop(_healthy_safety(OUTER_IDLE))
+    assert ok_clear is True
+    assert sm.outer_mode == OUTER_IDLE

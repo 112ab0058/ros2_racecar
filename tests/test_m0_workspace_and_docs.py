@@ -26,6 +26,7 @@ EXPECTED_RUNTIME_PKGS = [
     "r550_mission",
     "r550_web",
     "r550_vlm",
+    "r550_hsv",
     "r550_bringup",
 ]
 

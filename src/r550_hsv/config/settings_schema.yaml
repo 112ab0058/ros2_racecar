@@ -1,0 +1,201 @@
+group_id: hsv
+title: "HSV 色彩障礙偵測"
+node: "/r550_hsv"
+preview_image_topic: "/hsv/debug/compressed"
+fields:
+  - name: publish_debug_image
+    label: "持續發布除錯預覽（有訂閱者時自動開啟）"
+    type: boolean
+    default: false
+  - name: processing_width
+    label: "HSV 處理影像寬度 (px)"
+    type: number
+    min: 80
+    max: 1280
+    step: 80
+    default: 320
+  - name: roi_y_min_ratio
+    label: "垂直 ROI 上緣比例"
+    type: slider
+    min: 0.0
+    max: 1.0
+    step: 0.01
+    default: 0.0
+  - name: roi_y_max_ratio
+    label: "垂直 ROI 下緣比例"
+    type: slider
+    min: 0.0
+    max: 1.0
+    step: 0.01
+    default: 1.0
+  - name: jpeg_quality
+    label: "除錯影像 JPEG 品質"
+    type: slider
+    min: 10
+    max: 100
+    step: 5
+    default: 80
+
+  - name: red_hue_min
+    label: "紅色 低色相段下限 (0..180)"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 0.0
+  - name: red_hue_max
+    label: "紅色 低色相段上限"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 10.0
+  - name: red_hue2_min
+    label: "紅色 高色相段下限 (跨 0°/180°)"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 170.0
+  - name: red_hue2_max
+    label: "紅色 高色相段上限"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 180.0
+  - name: red_sat_min
+    label: "紅色 飽和度下限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 120.0
+  - name: red_sat_max
+    label: "紅色 飽和度上限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 255.0
+  - name: red_val_min
+    label: "紅色 明度下限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 50.0
+  - name: red_val_max
+    label: "紅色 明度上限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 255.0
+  - name: red_min_area_px
+    label: "紅色 最小像素面積"
+    type: number
+    min: 1
+    max: 20000
+    step: 1
+    default: 20
+
+  - name: green_hue_min
+    label: "綠色 色相下限"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 40.0
+  - name: green_hue_max
+    label: "綠色 色相上限"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 85.0
+  - name: green_sat_min
+    label: "綠色 飽和度下限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 80.0
+  - name: green_sat_max
+    label: "綠色 飽和度上限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 255.0
+  - name: green_val_min
+    label: "綠色 明度下限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 50.0
+  - name: green_val_max
+    label: "綠色 明度上限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 255.0
+  - name: green_min_area_px
+    label: "綠色 最小像素面積"
+    type: number
+    min: 1
+    max: 20000
+    step: 1
+    default: 20
+
+  - name: pink_hue_min
+    label: "粉色 色相下限"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 140.0
+  - name: pink_hue_max
+    label: "粉色 色相上限"
+    type: slider
+    min: 0.0
+    max: 180.0
+    step: 1.0
+    default: 168.0
+  - name: pink_sat_min
+    label: "粉色 飽和度下限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 60.0
+  - name: pink_sat_max
+    label: "粉色 飽和度上限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 255.0
+  - name: pink_val_min
+    label: "粉色 明度下限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 50.0
+  - name: pink_val_max
+    label: "粉色 明度上限"
+    type: slider
+    min: 0.0
+    max: 255.0
+    step: 5.0
+    default: 255.0
+  - name: pink_min_area_px
+    label: "粉色 最小像素面積"
+    type: number
+    min: 1
+    max: 20000
+    step: 1
+    default: 20

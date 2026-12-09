@@ -1,0 +1,37 @@
+r550_hsv:
+  ros__parameters:
+    image_topic: "/camera/image/compressed"
+    camera_info_topic: "/camera/camera_info"
+    detections_topic: "/hsv/detections"
+    debug_topic: "/hsv/debug/compressed"
+    processing_width: 320
+    publish_debug_image: false
+    roi_y_min_ratio: 0.0
+    roi_y_max_ratio: 1.0
+    jpeg_quality: 80
+
+    red_hue_min: 0.0
+    red_hue_max: 10.0
+    red_hue2_min: 170.0
+    red_hue2_max: 180.0
+    red_sat_min: 120.0
+    red_sat_max: 255.0
+    red_val_min: 50.0
+    red_val_max: 255.0
+    red_min_area_px: 20
+
+    green_hue_min: 40.0
+    green_hue_max: 85.0
+    green_sat_min: 80.0
+    green_sat_max: 255.0
+    green_val_min: 50.0
+    green_val_max: 255.0
+    green_min_area_px: 20
+
+    pink_hue_min: 140.0
+    pink_hue_max: 168.0
+    pink_sat_min: 60.0
+    pink_sat_max: 255.0
+    pink_val_min: 50.0
+    pink_val_max: 255.0
+    pink_min_area_px: 20

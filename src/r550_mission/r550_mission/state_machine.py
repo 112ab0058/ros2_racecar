@@ -150,6 +150,7 @@ class MissionStateMachine:
 
         self._visual_target: VisualTarget | None = None
         self._visual_last_seen: float | None = None
+        self._await_safety_autonomous = False
 
         self._last_progress_pose: Pose2D | None = None
         self._last_progress_time: float | None = None
@@ -219,9 +220,7 @@ class MissionStateMachine:
             self.outer_mode = OUTER_IDLE
             self.inner_state = INNER_NONE
             self.stop_reason = 'OPERATOR_STOP' if self.stop_reason == '' else self.stop_reason
-            self._active_goal = None
-            self._consecutive_nav_aborts = 0
-            self._abort_retry_at = None
+            self._clear_run_state()
             return True, 'Mode set to IDLE'
 
         if norm_mode == OUTER_TELEOP:
@@ -230,9 +229,7 @@ class MissionStateMachine:
             self.outer_mode = OUTER_TELEOP
             self.inner_state = INNER_NONE
             self.stop_reason = ''
-            self._active_goal = None
-            self._consecutive_nav_aborts = 0
-            self._abort_retry_at = None
+            self._clear_run_state()
             return True, 'Mode set to TELEOP'
 
         # OUTER_AUTONOMOUS
@@ -241,8 +238,12 @@ class MissionStateMachine:
             self._latch_estop(reason)
             return False, f'Cannot start AUTONOMOUS during safety fault: {reason}'
 
+        was_teleop = self.outer_mode == OUTER_TELEOP
         self.outer_mode = OUTER_AUTONOMOUS
         self.inner_state = INNER_START_INIT
+        # Only an arm request issued while TELEOP can race a stale TELEOP
+        # SafetyStatus from the previous session; IDLE arms trust safety at once.
+        self._await_safety_autonomous = was_teleop
         if target_laps is not None:
             self.target_laps = max(0, int(target_laps))
         self.requested_direction = norm_dir
@@ -259,28 +260,32 @@ class MissionStateMachine:
         self._left_start_gate = False
         self._reset_requested = False
         self._pending_cancel = False
-        self._active_goal = None
-        self._last_goal_sent_time = None
-        self._visual_target = None
-        self._visual_last_seen = None
+        self._clear_run_state()
         self._last_progress_pose = None
         self._last_progress_time = None
-        self._consecutive_nav_aborts = 0
-        self._abort_retry_at = None
         return True, 'Mode set to AUTONOMOUS (START_INIT)'
 
     def reset_estop(self, safety: SafetySnapshot | None = None) -> tuple[bool, str]:
-        """Clear latched ESTOP and transition to IDLE if safety hardware is clear."""
-        if safety is not None and (safety.estop_latched or safety.mode == OUTER_ESTOP):
-            return False, 'Safety Gate ESTOP still latched; reset /safety/reset_estop first'
+        """Clear latched ESTOP only when safety hardware faults have cleared."""
+        if safety is not None:
+            fault = self._safety_fault_reason(safety)
+            if fault is not None:
+                if safety.estop_latched or safety.mode == OUTER_ESTOP:
+                    return (
+                        False,
+                        'Safety Gate ESTOP still latched; reset /safety/reset_estop first',
+                    )
+                return (
+                    False,
+                    f'{fault} still active; reset refused until hardware safety fault clears',
+                )
         was_estop = self.outer_mode == OUTER_ESTOP
         self.outer_mode = OUTER_IDLE
         self.inner_state = INNER_NONE
         self.stop_reason = ''
-        self._active_goal = None
         self._pending_cancel = False
-        self._consecutive_nav_aborts = 0
-        self._abort_retry_at = None
+        self._clear_run_state()
+        self._await_safety_autonomous = False
         return True, 'Mission ESTOP cleared; mode is IDLE' if was_estop else 'Mode is IDLE'
 
     def step(
@@ -304,6 +309,33 @@ class MissionStateMachine:
                 cancel_goal = cancel_goal or (self.outer_mode == OUTER_AUTONOMOUS)
                 self._latch_estop(safety.block_reason or 'ESTOP')
             return self._output(cancel_nav_goal=cancel_goal)
+
+        # L1 manual takeover must immediately leave AUTONOMOUS (and cancel Nav2) so
+        # background stall detection can never latch ESTOP while the operator drives.
+        if safety is not None and self.outer_mode != OUTER_ESTOP:
+            if safety.mode == OUTER_TELEOP:
+                # Arm handshake: the first SafetyStatus after arming may still reflect
+                # the previous TELEOP session until L1 publishes AUTONOMOUS.
+                stale_arm_snapshot = (
+                    self.outer_mode == OUTER_AUTONOMOUS and self._await_safety_autonomous
+                )
+                self._await_safety_autonomous = False
+                if not stale_arm_snapshot:
+                    if self.outer_mode == OUTER_AUTONOMOUS:
+                        cancel_goal = True
+                    self.outer_mode = OUTER_TELEOP
+                    self.inner_state = INNER_NONE
+                    self.stop_reason = ''
+                    self._clear_run_state()
+                    return self._output(cancel_nav_goal=cancel_goal)
+            else:
+                self._await_safety_autonomous = False
+                if safety.mode == OUTER_IDLE and self.outer_mode == OUTER_TELEOP:
+                    self.outer_mode = OUTER_IDLE
+                    self.inner_state = INNER_NONE
+                    self.stop_reason = ''
+                    self._clear_run_state()
+                    return self._output(cancel_nav_goal=cancel_goal)
 
         if self.outer_mode != OUTER_AUTONOMOUS:
             return self._output(cancel_nav_goal=cancel_goal)
@@ -482,22 +514,26 @@ class MissionStateMachine:
             return safety.block_reason
         return None
 
+    def _clear_run_state(self) -> None:
+        """Drop navigation and visual run state shared by stop, takeover, and completion."""
+        self._active_goal = None
+        self._last_goal_sent_time = None
+        self._visual_target = None
+        self._visual_last_seen = None
+        self._consecutive_nav_aborts = 0
+        self._abort_retry_at = None
+
     def _latch_estop(self, reason: str) -> None:
         self.outer_mode = OUTER_ESTOP
         self.inner_state = INNER_NONE
         self.stop_reason = reason
-        self._active_goal = None
-        self._consecutive_nav_aborts = 0
-        self._abort_retry_at = None
+        self._clear_run_state()
 
     def _complete_mission(self) -> None:
         self.outer_mode = OUTER_IDLE
         self.inner_state = INNER_NONE
         self.stop_reason = 'COMPLETED'
-        self._active_goal = None
-        self._visual_target = None
-        self._consecutive_nav_aborts = 0
-        self._abort_retry_at = None
+        self._clear_run_state()
 
     @staticmethod
     def _is_gate_ahead_reachable(pose: Pose2D, gate: Pose2D) -> bool:

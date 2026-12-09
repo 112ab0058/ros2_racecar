@@ -99,6 +99,15 @@ def _sim_stack_actions(context) -> list:
             )
         )
 
+    if arg['launch_hsv'].lower() == 'true':
+        actions.extend(
+            optional_include_launch(
+                'r550_hsv',
+                os.path.join('launch', 'hsv.launch.py'),
+                {'use_sim_time': 'true', 'overrides_file': overrides_file},
+            )
+        )
+
     if arg['launch_web'].lower() == 'true':
         actions.extend(
             optional_include_launch(
@@ -140,6 +149,11 @@ def generate_launch_description() -> LaunchDescription:
             'vlm_paused',
             default_value='true',
             description='Start r550_vlm paused to avoid VRAM allocation on startup.',
+        ),
+        DeclareLaunchArgument(
+            'launch_hsv',
+            default_value='true',
+            description='Include r550_hsv color detection node if installed.',
         ),
         DeclareLaunchArgument(
             'launch_web',
