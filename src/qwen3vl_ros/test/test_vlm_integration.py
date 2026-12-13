@@ -31,6 +31,7 @@ def generate_test_description():
         parameters=[
             {
                 'api_base_url': f'http://127.0.0.1:{api_port}/v1',
+                'model': 'qwen3-vl:2b-instruct-q8_0',
                 'interval': 0.5,
                 'timeout': 2.0,
                 'gradio_port': gradio_port,

@@ -102,7 +102,7 @@ flowchart LR
    ```bash
    CONFIRM_VLM_SETUP=YES bash ~/racecar_ws/tools/orin_setup_vlm.sh
    ```
-   （Repo 原始檔位置：`tools/real/orin_setup_vlm.sh`。）該腳本會依序確認／安裝系統相依（如 `python3-venv`、`python3-opencv` 等，無 `cv_bridge` 與 `usb_cam`）、設定 `OLLAMA_CONTEXT_LENGTH=4096` 與 `OLLAMA_KEEP_ALIVE=-1` 的 Ollama `systemd` 服務、拉取 `qwen3-vl:2b-instruct-q8_0`，並建立 `--system-site-packages` 的 `/opt/venv`（安裝 `openai`、`pillow`、`gradio`）。
+   （Repo 原始檔位置：`tools/real/orin_setup_vlm.sh`。）該腳本會依序確認／安裝系統相依（如 `python3-venv`、`python3-opencv` 等，無 `cv_bridge` 與 `usb_cam`）、設定 `OLLAMA_CONTEXT_LENGTH=4096` 與 `OLLAMA_KEEP_ALIVE=-1` 的 Ollama `systemd` 服務、拉取預設模型 `qwen3.5:0.8b`，並建立 `--system-site-packages` 的 `/opt/venv`（安裝 `openai`、`pillow`、`gradio`）。
 3. 安裝完成後重新執行一次 `deploy.cmd` 或在 Orin 執行 `bash ~/ros2_racecar_git/tools/real/orin_git_build.sh`（讓 `colcon build` 吃到 `/opt/venv`），確認 `qwen3vl_interfaces` 與 `qwen3vl_ros` 建置成功。
 
 ### 3.2 實車兩種使用情境
@@ -126,6 +126,7 @@ ros2 launch qwen3vl_ros qwen3vl.launch.py use_mock_camera:=false
 
 若不傳 `image_rate` 參數（例如直接執行 `ros2 launch wro2026_camera_c70 wall.launch.py`），則會完全沿用 `c70_wall.yaml` 預設的 `image_rate: 0.0`。
 - 預設 `timeout` 為 180 秒（3 分鐘）：Orin Nano 實測冷載入到模型常駐約 133 秒、第一發成功 65 秒，30 秒會在載入完成前中止並反覆 timeout（穩態推論約 4–13 秒）。
+- 預設模型為 `qwen3.5:0.8b`（thinking 由 client 自動關閉）；切換用 `ros2 param set /vlm_node model <name>`（下一發生效，首次載入由 180 秒 timeout 涵蓋）或啟動參數 `model:=<name>`，切換後建議卸載舊模型，避免雙常駐吃滿記憶體。
 
 #### 情境 B：隨 `orin_auto.sh` 自動駕駛軟性旁路啟動
 

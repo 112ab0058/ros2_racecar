@@ -156,7 +156,7 @@ class VlmNode(Node):
         self.declare_parameter('result_topic', '/qwen3vl/result')
         self.declare_parameter('api_base_url', 'http://127.0.0.1:11434/v1')
         self.declare_parameter('api_key', 'ollama')
-        self.declare_parameter('model', 'qwen3-vl:2b-instruct-q8_0')
+        self.declare_parameter('model', 'qwen3.5:0.8b')
         self.declare_parameter('interval', 5.0)
         self.declare_parameter('prompt', DEFAULT_PROMPT)
         self.declare_parameter('language', DEFAULT_LANGUAGE)

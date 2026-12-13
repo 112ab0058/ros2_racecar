@@ -13,14 +13,14 @@
 #   2. 若尚未安裝 Ollama，執行官方安裝腳本。
 #   3. 建立 /etc/systemd/system/ollama.service.d/override.conf，設定
 #      OLLAMA_CONTEXT_LENGTH=4096 與 OLLAMA_KEEP_ALIVE=-1，並啟用／重啟 ollama。
-#   4. 下載 VLM 模型 qwen3-vl:2b-instruct-q8_0。
+#   4. 下載 VLM 模型 qwen3.5:0.8b（預設模型；qwen3-vl:2b-instruct-q8_0 可另行拉取切換）。
 #   5. 建立 /etc/pip-constraints.txt（鎖定 numpy<2 以維持系統 OpenCV 相容），
 #      若 /opt/venv 不存在則以 --system-site-packages 建立，並安裝
 #      openai、pillow、gradio。
 #
 # 怎麼看結果：
 #   - 檢查服務狀態：systemctl status ollama
-#   - 檢查已下載模型：ollama list（應出現 qwen3-vl:2b-instruct-q8_0）
+#   - 檢查已下載模型：ollama list（應出現 qwen3.5:0.8b）
 #   - 檢查 API 就緒：curl -s http://127.0.0.1:11434/api/tags
 #   - 檢查 /opt/venv 與 OpenCV/NumPy 版本：
 #       /opt/venv/bin/python -c "import cv2, numpy, openai, PIL, gradio; print(numpy.__version__)"
@@ -81,8 +81,8 @@ for _ in $(seq 30); do
     sleep 1
 done
 
-echo "[3/4] 拉取 qwen3-vl:2b-instruct-q8_0 ..."
-ollama pull qwen3-vl:2b-instruct-q8_0
+echo "[3/4] 拉取 qwen3.5:0.8b ..."
+ollama pull qwen3.5:0.8b
 
 echo "[4/4] 設定 /etc/pip-constraints.txt 與 /opt/venv ..."
 printf 'numpy<2\n' | sudo tee /etc/pip-constraints.txt >/dev/null

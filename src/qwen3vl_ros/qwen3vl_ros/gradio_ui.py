@@ -155,7 +155,7 @@ class RuntimeConfig:
     language: str = DEFAULT_LANGUAGE
     paused: bool = False
     history_size: int = 50
-    model: str = 'qwen3-vl:2b-instruct-q8_0'
+    model: str = 'qwen3.5:0.8b'
 
 
 @dataclass(frozen=True)

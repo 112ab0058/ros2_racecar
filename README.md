@@ -69,7 +69,7 @@ tools\real\deploy.cmd
 CONFIRM_VLM_SETUP=YES bash ~/racecar_ws/tools/orin_setup_vlm.sh
 ```
 - **說明**：檢查系統套件相依（缺少的 `apt` 套件僅列出請人工確認，不自動安裝）、安裝並設定 Ollama 服務、拉取量化模型並建立 Python 虛擬環境。
-- **系統改變**：安裝 `ollama` 並寫入 `/etc/systemd/system/ollama.service.d/override.conf`（`OLLAMA_CONTEXT_LENGTH=4096`、`OLLAMA_KEEP_ALIVE=-1`）；下載 `qwen3-vl:2b-instruct-q8_0`；建立 `/etc/pip-constraints.txt`（`numpy<2`）與 `/opt/venv`（安裝 `openai`、`pillow`、`gradio`）。完成後請重跑一次部署建置。
+- **系統改變**：安裝 `ollama` 並寫入 `/etc/systemd/system/ollama.service.d/override.conf`（`OLLAMA_CONTEXT_LENGTH=4096`、`OLLAMA_KEEP_ALIVE=-1`）；下載預設模型 `qwen3.5:0.8b`；建立 `/etc/pip-constraints.txt`（`numpy<2`）與 `/opt/venv`（安裝 `openai`、`pillow`、`gradio`）。完成後請重跑一次部署建置。
 
 ---
 
@@ -85,7 +85,7 @@ CONFIRM_VLM_SETUP=YES bash ~/racecar_ws/tools/orin_setup_vlm.sh
    - Orin 已啟用 `sudo loginctl enable-linger user2`（避免 SSH 登出 10 秒後系統刪除 DDS 共享記憶體造成全 topic 停擺）。
    - Orin 上無其他佔用串口或 `/dev/video0` 的實車 ROS 程式在執行。
    - 操作手機／電腦已連上與 Orin 相同的 Wi-Fi、手機熱點或 NetBird。
-   - 若要啟用 VLM 推論：`ollama` systemd 服務運作中、已拉取 `qwen3-vl:2b-instruct-q8_0`、`/opt/venv` 已安裝完成。
+   - 若要啟用 VLM 推論：`ollama` systemd 服務運作中、已拉取預設模型 `qwen3.5:0.8b`、`/opt/venv` 已安裝完成。
 3. **場地與安全**：
    - 整台車置於直道內且車頭朝向行進方向，周圍淨空，手可隨時放開手機「自動」鍵或切斷紅色 Motor 開關。
 
