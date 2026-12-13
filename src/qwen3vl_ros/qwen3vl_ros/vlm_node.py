@@ -163,7 +163,7 @@ class VlmNode(Node):
         self.declare_parameter('paused', False)
         self.declare_parameter('history_size', 50)
         self.declare_parameter('max_tokens', 128)
-        self.declare_parameter('timeout', 30.0)
+        self.declare_parameter('timeout', 180.0)
         self.declare_parameter('max_image_size', 640)
         self.declare_parameter('jpeg_quality', 85)
         self.declare_parameter('gradio_port', default_gradio_port)

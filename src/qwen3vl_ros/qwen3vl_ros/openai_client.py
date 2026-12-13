@@ -25,7 +25,7 @@ class OpenAIVLMClient:
         self,
         base_url: str,
         api_key: str = 'ollama',
-        timeout: float = 30.0,
+        timeout: float = 180.0,
     ) -> None:
         self._base_url = base_url
         self._api_key = api_key

@@ -125,6 +125,7 @@ ros2 launch qwen3vl_ros qwen3vl.launch.py use_mock_camera:=false
 ```
 
 若不傳 `image_rate` 參數（例如直接執行 `ros2 launch wro2026_camera_c70 wall.launch.py`），則會完全沿用 `c70_wall.yaml` 預設的 `image_rate: 0.0`。
+- 預設 `timeout` 為 180 秒（3 分鐘）：Orin Nano 實測冷載入到模型常駐約 133 秒、第一發成功 65 秒，30 秒會在載入完成前中止並反覆 timeout（穩態推論約 4–13 秒）。
 
 #### 情境 B：隨 `orin_auto.sh` 自動駕駛軟性旁路啟動
 

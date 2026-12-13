@@ -11,6 +11,6 @@
     paused: false
     history_size: 50
     max_tokens: 128
-    timeout: 30.0
+    timeout: 180.0
     max_image_size: 640
     jpeg_quality: 85
