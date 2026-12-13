@@ -18,6 +18,15 @@ def _build_ollama_generate_url(base_url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, generate_path, '', ''))
 
 
+def _needs_thinking_disabled(model: str) -> bool:
+    """Thinking-by-default Qwen3.5 models spend the whole token budget reasoning.
+
+    With the default ``max_tokens=128`` their ``content`` comes back empty and
+    only ``reasoning`` is populated, so those models must be asked not to think.
+    """
+    return model.strip().lower().startswith('qwen3.5')
+
+
 class OpenAIVLMClient:
     """Thin wrapper around openai.OpenAI for vision-language chat completions."""
 
@@ -68,6 +77,7 @@ class OpenAIVLMClient:
         encoded = base64.b64encode(jpeg_bytes).decode('ascii')
         data_url = f'data:image/jpeg;base64,{encoded}'
 
+        extra_body = {'reasoning_effort': 'none'} if _needs_thinking_disabled(model) else None
         response = self._client.chat.completions.create(
             model=model,
             max_tokens=max_tokens,
@@ -82,6 +92,7 @@ class OpenAIVLMClient:
                     ],
                 },
             ],
+            extra_body=extra_body,
         )
 
         if not getattr(response, 'choices', None):
@@ -90,6 +101,13 @@ class OpenAIVLMClient:
         content = getattr(message, 'content', None)
         if not isinstance(content, str):
             raise ValueError('OpenAI response choice content is not a string')
+        if not content:
+            reasoning = getattr(message, 'reasoning', None) or getattr(message, 'thinking', None)
+            raise ValueError(
+                'Model returned empty content (reasoning consumed the token budget); '
+                'disable thinking for this model'
+                if reasoning else 'Model returned empty content'
+            )
         return content
 
     def unload_model(
