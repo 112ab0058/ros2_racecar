@@ -29,6 +29,8 @@ DEFAULT_DEVICES = (
 VAR_SUBDIRS = ("certs", "config", "maps", "bags", "logs")
 DEFAULT_REAL_LAUNCH = ("ros2", "launch", "r550_bringup", "real_stack.launch.py")
 DEFAULT_SIM_LAUNCH = ("ros2", "launch", "r550_bringup", "sim_stack.launch.py")
+# Ref: docs/REFERENCE.md#HW-STEER (CLI launch keeps enable_commands=false; web-console launch enables motor output by default unless overridden)
+WEB_DEFAULT_ENABLE_COMMANDS = True
 
 
 def _default_user() -> str:
@@ -425,7 +427,14 @@ class StackManager:
         launch_cmd: Sequence[str] | str | None = None,
         *,
         skip_preflight: bool | None = None,
+        enable_commands: bool = WEB_DEFAULT_ENABLE_COMMANDS,
     ) -> dict[str, Any]:
+        if not isinstance(enable_commands, bool):
+            return {
+                "ok": False,
+                "error": "invalid_payload",
+                "message": "enable_commands must be a boolean",
+            }
         with self._lock:
             if self._stack_proc is not None and self._stack_proc.poll() is None:
                 return {
@@ -440,6 +449,16 @@ class StackManager:
                 if isinstance(launch_cmd, str)
                 else ([str(x) for x in launch_cmd] if launch_cmd is not None else list(self.launch_cmd))
             )
+            # Why: CLI launch files default enable_commands:=false for safety; web-console
+            # launches pass enable_commands:=true (unless explicitly overridden) only for
+            # `ros2 launch` invocations so custom test commands are not altered.
+            if (
+                len(cmd) >= 2
+                and Path(cmd[0]).name == "ros2"
+                and cmd[1] == "launch"
+                and not any(arg.startswith("enable_commands:=") for arg in cmd)
+            ):
+                cmd.append(f"enable_commands:={'true' if enable_commands else 'false'}")
             should_skip = self.sim_mode if skip_preflight is None else bool(skip_preflight)
             if not should_skip:
                 dev_report = check_devices(self.proc_root, self.devices, require_devices=False)

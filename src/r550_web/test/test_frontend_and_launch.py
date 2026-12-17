@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import re
 import ssl
 import subprocess
 import sys
@@ -135,12 +134,10 @@ def test_frontend_static_assets_and_rest_lifecycle(tmp_path: Path) -> None:
         assert "COMPLETED" in audio_js
 
         vlm_js = httpx.get(f"{base}/static/vlm.js", verify=ca_ctx, timeout=2.0).text
-        vlm_block = vlm_js.split("export const VLM_LANGUAGES = [", 1)[1].split("];", 1)[0]
-        assert "Chinese - Traditional Chinese" in vlm_block
-        assert "Swahili" in vlm_block
-
-        lang_entries = re.findall(r'\["[^"]+",\s*"[^"]+"\]', vlm_block)
-        assert len(lang_entries) == 119
+        assert "vlm-unload" in vlm_js
+        assert "vlm-list" in vlm_js
+        assert "vlm-apply" not in vlm_js
+        assert "VLM_LANGUAGES" not in vlm_js
 
         # REST preflight + stack start/stop lifecycle
         pre = httpx.get(f"{base}/api/preflight?k={token}", verify=ca_ctx, timeout=2.0)

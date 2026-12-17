@@ -1,15 +1,4 @@
-// Teleop tab: button pad, 8-way Ackermann joystick, phone tilt control, and stack lifecycle/preflight.
-
-const SECTOR_ACTIONS = [
-  "full_right",
-  "right",
-  "straight",
-  "left",
-  "full_left",
-  "back_left",
-  "back",
-  "back_right",
-];
+// Teleop tab: single 3x3 8-way D-pad (pointer + keyboard) and stack lifecycle/preflight.
 
 const SECTOR_LABELS = {
   straight: "前進",
@@ -22,11 +11,28 @@ const SECTOR_LABELS = {
   left: "左轉",
 };
 
+const KEY_TO_ACTION = {
+  q: "full_left",
+  w: "straight",
+  arrowup: "straight",
+  e: "full_right",
+  a: "left",
+  arrowleft: "left",
+  s: "back",
+  arrowdown: "back",
+  d: "right",
+  arrowright: "right",
+  z: "back_left",
+  c: "back_right",
+  x: "stop",
+  " ": "stop",
+};
+
 export function initTeleopTab(container, ctx) {
   container.innerHTML = `
     <div class="card">
       <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-        <h3 style="margin:0;">手動遙控 (按住才動，放開即停)</h3>
+        <h3 style="margin:0;">手動遙控 8-way D-pad (按住才動，放開即停)</h3>
         <div class="row">
           <button id="spd-down" class="btn" type="button">- 速度</button>
           <span id="spd-val" class="mono">0.10 m/s</span>
@@ -34,30 +40,17 @@ export function initTeleopTab(container, ctx) {
         </div>
       </div>
       <div class="drive-grid">
-        <button class="drive-btn" data-a="full_left" type="button">左滿舵</button>
-        <button class="drive-btn" data-a="straight" type="button">前進</button>
-        <button class="drive-btn" data-a="full_right" type="button">右滿舵</button>
-        <button class="drive-btn" data-a="left" type="button">左轉</button>
-        <button class="drive-btn" data-a="back" type="button">後退</button>
-        <button class="drive-btn" data-a="right" type="button">右轉</button>
-        <button class="drive-btn" data-a="back_left" type="button">左後退</button>
+        <button class="drive-btn" data-a="full_left" type="button">左滿舵 (Q)</button>
+        <button class="drive-btn" data-a="straight" type="button">前進 (W/↑)</button>
+        <button class="drive-btn" data-a="full_right" type="button">右滿舵 (E)</button>
+        <button class="drive-btn" data-a="left" type="button">左轉 (A/←)</button>
+        <button class="drive-btn" data-a="back" type="button">後退 (S/↓)</button>
+        <button class="drive-btn" data-a="right" type="button">右轉 (D/→)</button>
+        <button class="drive-btn" data-a="back_left" type="button">左後退 (Z)</button>
         <div class="mono" id="teleop-state" style="display:flex;align-items:center;justify-content:center;">停止</div>
-        <button class="drive-btn" data-a="back_right" type="button">右後退</button>
+        <button class="drive-btn" data-a="back_right" type="button">右後退 (C)</button>
       </div>
-      <div class="joy-wrap">
-        <div>
-          <div class="dial" id="joy-pad"><div class="knob" id="joy-knob"></div></div>
-          <div class="mono" style="text-align:center;margin-top:4px;">八向阿克曼搖桿</div>
-        </div>
-        <div>
-          <div class="dial" id="tilt-dial"><div class="knob" id="tilt-ball"></div></div>
-          <div class="row" style="justify-content:center;margin-top:6px;">
-            <button id="tilt-enable" class="btn btn-primary" type="button">啟用重力感測</button>
-            <button id="tilt-hold" class="btn btn-success" type="button" hidden>按住傾斜行駛</button>
-          </div>
-          <div id="tilt-hint" class="mono" style="text-align:center;margin-top:4px;"></div>
-        </div>
-      </div>
+      <div class="mono" style="margin-top:8px;color:var(--muted);">鍵盤操作：Q/W/E/A/S/D/Z/C 或方向鍵按住行駛，Space/X 立即停車。</div>
     </div>
 
     <div class="card">
@@ -80,33 +73,10 @@ export function initTeleopTab(container, ctx) {
   let holdTimer = null;
   let activePointer = null;
   let heldBtn = null;
-  let tiltHeld = false;
-  let sensorEnabled = false;
-  let neutral = null;
-  let lastTilt = null;
+  let heldKey = null;
 
   const spdVal = container.querySelector("#spd-val");
   const teleopState = container.querySelector("#teleop-state");
-  const joyPad = container.querySelector("#joy-pad");
-  const joyKnob = container.querySelector("#joy-knob");
-  const tiltDial = container.querySelector("#tilt-dial");
-  const tiltBall = container.querySelector("#tilt-ball");
-  const tiltEnableBtn = container.querySelector("#tilt-enable");
-  const tiltHoldBtn = container.querySelector("#tilt-hold");
-  const tiltHint = container.querySelector("#tilt-hint");
-
-  for (const dial of [joyPad, tiltDial]) {
-    SECTOR_ACTIONS.forEach((act, idx) => {
-      const span = document.createElement("span");
-      const ang = (idx * Math.PI) / 4;
-      span.className = "lbl";
-      span.dataset.a = act;
-      span.textContent = SECTOR_LABELS[act];
-      span.style.left = `${50 + 40 * Math.cos(ang)}%`;
-      span.style.top = `${50 - 40 * Math.sin(ang)}%`;
-      dial.appendChild(span);
-    });
-  }
 
   function sendTeleop(action) {
     ctx.sendControl({
@@ -141,17 +111,10 @@ export function initTeleopTab(container, ctx) {
 
   function releaseAll() {
     activePointer = null;
-    tiltHeld = false;
+    heldKey = null;
     if (heldBtn) {
       heldBtn.classList.remove("held");
       heldBtn = null;
-    }
-    for (const k of [joyKnob, tiltBall]) {
-      k.style.transform = "";
-      k.classList.remove("on");
-    }
-    for (const l of container.querySelectorAll(".lbl.on")) {
-      l.classList.remove("on");
     }
     setDrive(null);
   }
@@ -199,83 +162,30 @@ export function initTeleopTab(container, ctx) {
     btn.addEventListener("contextmenu", (e) => e.preventDefault());
   }
 
-  function steerDial(dialEl, knobEl, x, y) {
-    const d = Math.hypot(x, y);
-    if (d > 1) {
-      x /= d;
-      y /= d;
+  document.addEventListener("keydown", (e) => {
+    if (!container.classList.contains("active")) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const key = e.key.toLowerCase();
+    const action = KEY_TO_ACTION[key];
+    if (!action) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (action === "stop") {
+      releaseAll();
+      return;
     }
-    const radius = dialEl.clientWidth / 2;
-    knobEl.style.transform = `translate(${x * 0.72 * radius}px, ${-y * 0.72 * radius}px)`;
-    const idx = (Math.round(Math.atan2(y, x) / (Math.PI / 4)) + 8) % 8;
-    const act = d < 0.3 ? null : SECTOR_ACTIONS[idx];
-    knobEl.classList.toggle("on", !!act);
-    for (const l of dialEl.querySelectorAll(".lbl")) {
-      l.classList.toggle("on", l.dataset.a === act);
-    }
-    setDrive(act);
-  }
-
-  function handleStick(e) {
-    const r = joyPad.getBoundingClientRect();
-    const scale = (0.72 * r.width) / 2;
-    steerDial(
-      joyPad,
-      joyKnob,
-      (e.clientX - r.left - r.width / 2) / scale,
-      (r.top + r.height / 2 - e.clientY) / scale
-    );
-  }
-
-  joyPad.addEventListener("pointerdown", (e) => {
-    capturePointer(e, joyPad);
-    handleStick(e);
-  });
-  joyPad.addEventListener("pointermove", (e) => {
-    if (e.pointerId === activePointer) handleStick(e);
+    heldKey = key;
+    if (heldBtn) heldBtn.classList.remove("held");
+    heldBtn = container.querySelector(`.drive-btn[data-a="${action}"]`);
+    if (heldBtn) heldBtn.classList.add("held");
+    setDrive(action);
   });
 
-  if (!window.isSecureContext) {
-    tiltEnableBtn.disabled = true;
-    tiltHint.textContent = "重力控制需要 HTTPS";
-  }
-
-  tiltEnableBtn.addEventListener("click", async () => {
-    try {
-      if (
-        typeof DeviceOrientationEvent !== "undefined" &&
-        typeof DeviceOrientationEvent.requestPermission === "function"
-      ) {
-        const res = await DeviceOrientationEvent.requestPermission();
-        if (res !== "granted") throw new Error("permission denied");
-      }
-      window.addEventListener("deviceorientation", (e) => {
-        if (e.beta === null || e.gamma === null) return;
-        lastTilt = [e.beta, e.gamma];
-        if (tiltHeld && neutral) {
-          steerDial(
-            tiltDial,
-            tiltBall,
-            (e.gamma - neutral[1]) / 20,
-            -(e.beta - neutral[0]) / 20
-          );
-        }
-      });
-      sensorEnabled = true;
-      tiltEnableBtn.hidden = true;
-      tiltHoldBtn.hidden = false;
-      tiltHint.textContent = "按住「按住傾斜行駛」後傾斜手機";
-    } catch (err) {
-      tiltHint.textContent = `感測器未授權: ${err.message}`;
+  document.addEventListener("keyup", (e) => {
+    if (heldKey && e.key.toLowerCase() === heldKey) {
+      releaseAll();
     }
-  });
-
-  tiltHoldBtn.addEventListener("pointerdown", (e) => {
-    if (!sensorEnabled) return;
-    capturePointer(e, tiltHoldBtn);
-    tiltHeld = true;
-    neutral = lastTilt ? [...lastTilt] : [0, 0];
-    setDrive("straight");
   });
 
   const preflightBox = container.querySelector("#preflight-box");

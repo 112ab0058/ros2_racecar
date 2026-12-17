@@ -60,9 +60,14 @@ body {
   background: #1c2630;
 }
 
+.mode-banner.mode-idle-disarmed { background: #1c2630; border-color: var(--info); }
+.mode-banner.mode-commands-disabled { background: #3b230c; border-color: var(--warn); }
 .mode-banner.mode-teleop { background: #133128; border-color: var(--accent); }
 .mode-banner.mode-autonomous { background: #13253a; border-color: var(--info); }
 .mode-banner.mode-estop { background: #3c1414; border-color: var(--danger); }
+
+.motor-toggle.motor-locked { background: #3b230c; border-color: var(--warn); color: #f2cc60; }
+.motor-toggle.motor-enabled { background: #133128; border-color: var(--accent); color: #8ddb9e; }
 
 .mode-main { display: flex; align-items: baseline; gap: 8px; font-weight: 700; }
 .banner-sub { color: var(--muted); font-weight: 500; font-size: 0.9rem; }
@@ -159,48 +164,6 @@ body {
   user-select: none;
 }
 .drive-btn.held { background: var(--accent); color: #fff; border-color: #6ee787; }
-
-.joy-wrap {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  justify-content: center;
-  margin-top: 10px;
-}
-
-.dial {
-  position: relative;
-  width: 210px;
-  height: 210px;
-  border-radius: 50%;
-  border: 2px solid var(--border);
-  background: radial-gradient(circle, #1e2833 0%, #141b22 70%);
-  touch-action: none;
-  user-select: none;
-}
-
-.knob {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 56px;
-  height: 56px;
-  margin: -28px 0 0 -28px;
-  border-radius: 50%;
-  background: #364759;
-  border: 2px solid #58728c;
-  pointer-events: none;
-}
-.knob.on { background: var(--accent); border-color: #9ae6b4; }
-
-.lbl {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  font-size: 0.72rem;
-  color: var(--muted);
-  pointer-events: none;
-}
-.lbl.on { color: #fff; font-weight: 700; }
 
 .canvas-box {
   width: 100%;

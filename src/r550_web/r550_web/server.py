@@ -50,7 +50,7 @@ _TOKEN_ENTRY_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>R550 統一控制台 — 驗證存取權杖</title>
+  <title>R550 操作控制台 — 驗證存取權杖</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; display: flex; min-height: 100vh; align-items: center; justify-content: center; margin: 0; }
     .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; width: min(92vw, 380px); }
@@ -62,7 +62,7 @@ _TOKEN_ENTRY_HTML = """<!doctype html>
 </head>
 <body>
   <main class="card">
-    <h1>R550 統一控制台</h1>
+    <h1>R550 操作控制台</h1>
     <p>請輸入主機端產生的存取權杖（console_token）以開啟控制台。</p>
     <form method="get" action="/">
       <input id="token-input" name="k" type="password" autocomplete="off" placeholder="輸入 console_token" required />
@@ -193,10 +193,23 @@ def create_app(
     @app.post("/api/stack/start")
     async def start_stack(request: Request) -> JSONResponse:
         body = await _parse_optional_json(request)
-        res = stack_manager.start_stack(
-            launch_cmd=body.get("launch_cmd"),
-            skip_preflight=body.get("skip_preflight"),
-        )
+        raw_enable = body.get("enable_commands")
+        if raw_enable is not None and not isinstance(raw_enable, bool):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": "invalid_payload",
+                    "message": "enable_commands must be a boolean",
+                },
+            )
+        kwargs: dict[str, Any] = {
+            "launch_cmd": body.get("launch_cmd"),
+            "skip_preflight": body.get("skip_preflight"),
+        }
+        if raw_enable is not None:
+            kwargs["enable_commands"] = raw_enable
+        res = stack_manager.start_stack(**kwargs)
         status_code = 200 if res.get("ok") else (409 if res.get("error") == "device_occupied" else 400)
         return JSONResponse(status_code=status_code, content=res)
 
@@ -291,11 +304,55 @@ def create_app(
             target_node,
         )
 
-    # ---- Mission Arm / Stop / E-STOP / Reset ----
+    # ---- Safety Motor Output Toggle & Mission Arm / Stop / E-STOP / Reset ----
+
+    @app.post("/api/safety/commands")
+    async def set_safety_commands(request: Request) -> JSONResponse:
+        body = await _parse_optional_json(request)
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": "invalid_payload",
+                    "message": "'enabled' must be a boolean",
+                },
+            )
+        try:
+            res = await asyncio.to_thread(
+                schema_registry.apply_group_parameters,
+                ros_bridge.node,
+                "/r550_base",
+                {"enable_commands": enabled},
+            )
+            return JSONResponse(
+                status_code=200,
+                content={"commands_enabled": enabled, **res},
+            )
+        except Exception as exc:
+            return JSONResponse(
+                status_code=503,
+                content={"ok": False, "error": "node_unavailable", "message": str(exc)},
+            )
 
     @app.post("/api/mission/arm")
     async def arm_mission(request: Request) -> JSONResponse:
         body = await _parse_optional_json(request)
+
+        # Why: Reject mission arming with 409 Conflict when the safety gate reports
+        # commands_enabled == False (COMMANDS_DISABLED). If no /safety/status has arrived
+        # yet (e.g. offline test harness without a safety publisher), defer to /mission/set_mode.
+        safety_snap = ros_bridge.get_status_snapshot().get("safety", {})
+        if safety_snap and safety_snap.get("commands_enabled") is False:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "error": "commands_disabled",
+                    "message": "Motor commands are disabled (COMMANDS_DISABLED). Enable motor output before arming mission.",
+                },
+            )
 
         target_laps = int(body.get("target_laps", 2))
         direction = str(body.get("direction", "auto"))

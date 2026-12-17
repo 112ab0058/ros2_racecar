@@ -442,6 +442,7 @@ class RosBridge:
                 "mode": msg.mode,
                 "active_source": msg.active_source,
                 "block_reason": msg.block_reason,
+                "commands_enabled": bool(msg.commands_enabled),
                 "authorized": bool(msg.authorized),
                 "estop_latched": bool(msg.estop_latched),
                 "low_voltage_tripped": bool(msg.low_voltage_tripped),

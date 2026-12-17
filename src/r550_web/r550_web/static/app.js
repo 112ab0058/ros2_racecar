@@ -1,4 +1,4 @@
-// Entrypoint module for R550 Unified Web Console.
+// Entrypoint module for R550 Control Console.
 
 import { installAudioUnlock, notifyStopReason } from "/static/audio.js";
 import { initMissionTab } from "/static/mission.js";
@@ -28,6 +28,7 @@ let activeTab = "teleop";
 let rttMs = null;
 let latestControlMode = "IDLE";
 let latestStrictHold = true;
+let latestCommandsEnabled = false;
 
 function sendControl(payload) {
   if (controlWs && controlWs.readyState === WebSocket.OPEN) {
@@ -51,19 +52,48 @@ function updateTopbar(status) {
   const stack = status.stack || {};
 
   const mode = safety.mode || control.mode || "IDLE";
+  const hasSafety = Object.keys(safety).length > 0;
+  const commandsEnabled = Boolean(safety.commands_enabled);
+  const blockReason = safety.block_reason || "";
   latestControlMode = mode;
   latestStrictHold = Boolean(control.strict_hold);
+  latestCommandsEnabled = commandsEnabled;
+
+  const motorBtn = document.getElementById("motor-toggle-btn");
+  if (motorBtn) {
+    motorBtn.className = `btn motor-toggle ${commandsEnabled ? "motor-enabled" : "motor-locked"}`;
+    motorBtn.setAttribute("aria-pressed", commandsEnabled ? "true" : "false");
+    motorBtn.textContent = commandsEnabled ? "馬達輸出: 啟用" : "馬達輸出: 鎖定";
+  }
+
   const banner = document.getElementById("mode-banner");
-  banner.className = `mode-banner mode-${mode.toLowerCase()}`;
-  document.getElementById("banner-mode").textContent = mode;
+  const bannerModeEl = document.getElementById("banner-mode");
+  const bannerSubEl = document.getElementById("banner-sub");
   const subParts = [];
   if (mission.inner_state && mission.inner_state !== "NONE") subParts.push(mission.inner_state);
   if (mission.target_laps !== undefined && mode === "AUTONOMOUS") {
     subParts.push(`${mission.completed_laps || 0}/${mission.target_laps} 圈`);
   }
-  document.getElementById("banner-sub").textContent = subParts.join(" · ") || "待命";
 
-  const reason = mission.stop_reason || (safety.block_reason && safety.block_reason !== "NONE" ? safety.block_reason : "") || control.estop_reason || "";
+  if (mode === "ESTOP" || safety.estop_latched) {
+    banner.className = "mode-banner mode-estop";
+    bannerModeEl.textContent = "ESTOP";
+    bannerSubEl.textContent = "急停鎖定";
+  } else if (!commandsEnabled && (blockReason === "COMMANDS_DISABLED" || hasSafety)) {
+    banner.className = "mode-banner mode-commands-disabled";
+    bannerModeEl.textContent = "COMMANDS_DISABLED";
+    bannerSubEl.textContent = "馬達輸出鎖定";
+  } else if (mode === "IDLE" && (blockReason === "IDLE_DISARMED" || commandsEnabled)) {
+    banner.className = "mode-banner mode-idle-disarmed";
+    bannerModeEl.textContent = "IDLE_DISARMED";
+    bannerSubEl.textContent = subParts.join(" · ") || "待命未授權";
+  } else {
+    banner.className = `mode-banner mode-${mode.toLowerCase()}`;
+    bannerModeEl.textContent = mode;
+    bannerSubEl.textContent = subParts.join(" · ") || (hasSafety ? "待命" : "待命 (離線)");
+  }
+
+  const reason = mission.stop_reason || (blockReason && blockReason !== "NONE" ? blockReason : "") || control.estop_reason || "";
   document.getElementById("banner-reason").textContent = reason;
   document.getElementById("reset-estop-btn").hidden = mode !== "ESTOP" && !safety.estop_latched;
 
@@ -168,6 +198,19 @@ for (const btn of document.querySelectorAll(".tab-btn")) {
 document.getElementById("estop-btn").addEventListener("click", async () => {
   sendControl({ type: "estop", ts: performance.now() });
   await api("POST", "/api/estop", {});
+});
+
+document.getElementById("motor-toggle-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    const res = await api("POST", "/api/safety/commands", { enabled: !latestCommandsEnabled });
+    if (!res.ok) {
+      document.getElementById("banner-reason").textContent = res.message || res.error || "切換馬達輸出失敗";
+    }
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 document.getElementById("reset-estop-btn").addEventListener("click", async () => {
