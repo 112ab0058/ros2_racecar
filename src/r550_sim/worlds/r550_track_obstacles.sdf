@@ -107,22 +107,23 @@
           <geometry><box><size>0.32 0.18 0.002</size></box></geometry>
           <material><ambient>0.95 0.25 0.65 1</ambient><diffuse>0.95 0.25 0.65 1</diffuse></material>
         </visual>
+        <!-- Ref: docs/PHYSICAL_DEFECTS.md#PHY-15 & docs/REFERENCE.md#HW-TRACK (0.20 m >= 0.15 m lidar scan plane) -->
         <collision name="left_post">
-          <pose>-0.16 0 0.05 0 0 0</pose>
-          <geometry><box><size>0.02 0.02 0.10</size></box></geometry>
+          <pose>-0.16 0 0.10 0 0 0</pose>
+          <geometry><box><size>0.02 0.02 0.20</size></box></geometry>
         </collision>
         <visual name="left_post_visual">
-          <pose>-0.16 0 0.05 0 0 0</pose>
-          <geometry><box><size>0.02 0.02 0.10</size></box></geometry>
+          <pose>-0.16 0 0.10 0 0 0</pose>
+          <geometry><box><size>0.02 0.02 0.20</size></box></geometry>
           <material><ambient>0.95 0.25 0.65 1</ambient><diffuse>0.95 0.25 0.65 1</diffuse></material>
         </visual>
         <collision name="right_post">
-          <pose>0.16 0 0.05 0 0 0</pose>
-          <geometry><box><size>0.02 0.02 0.10</size></box></geometry>
+          <pose>0.16 0 0.10 0 0 0</pose>
+          <geometry><box><size>0.02 0.02 0.20</size></box></geometry>
         </collision>
         <visual name="right_post_visual">
-          <pose>0.16 0 0.05 0 0 0</pose>
-          <geometry><box><size>0.02 0.02 0.10</size></box></geometry>
+          <pose>0.16 0 0.10 0 0 0</pose>
+          <geometry><box><size>0.02 0.02 0.20</size></box></geometry>
           <material><ambient>0.95 0.25 0.65 1</ambient><diffuse>0.95 0.25 0.65 1</diffuse></material>
         </visual>
       </link>

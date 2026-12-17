@@ -1,0 +1,53 @@
+group_id: fusion
+title: "L2 光達影像 3D 融合"
+node: "/r550_fusion"
+fields:
+  - name: azimuth_tolerance_rad
+    label: "水平方位角匹配容差 (rad)"
+    type: slider
+    min: 0.01
+    max: 0.50
+    step: 0.01
+    default: 0.08
+  - name: cluster_gap_m
+    label: "光達點雲群集斷裂距離 (m)"
+    type: slider
+    min: 0.05
+    max: 0.50
+    step: 0.01
+    default: 0.15
+  - name: min_range_m
+    label: "最小融合光達距離 (m)"
+    type: slider
+    min: 0.05
+    max: 0.50
+    step: 0.01
+    default: 0.12
+  - name: max_range_m
+    label: "最大融合光達距離 (m)"
+    type: slider
+    min: 0.5
+    max: 10.0
+    step: 0.1
+    default: 5.0
+  - name: foreground_margin_m
+    label: "前景群集選取邊距 (m)"
+    type: slider
+    min: 0.01
+    max: 0.30
+    step: 0.01
+    default: 0.08
+  - name: min_cluster_points
+    label: "群集最少光達點數"
+    type: number
+    min: 1
+    max: 10
+    step: 1
+    default: 1
+  - name: scan_timeout_sec
+    label: "光達掃描逾時時間 (s)"
+    type: slider
+    min: 0.1
+    max: 2.0
+    step: 0.1
+    default: 0.5

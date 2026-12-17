@@ -162,6 +162,15 @@ def _real_stack_actions(context) -> list:
             )
         )
 
+    if arg['launch_fusion'].lower() == 'true':
+        actions.extend(
+            optional_include_launch(
+                'r550_fusion',
+                os.path.join('launch', 'fusion.launch.py'),
+                {'use_sim_time': 'false', 'overrides_file': overrides_file},
+            )
+        )
+
     if arg['launch_web'].lower() == 'true':
         actions.extend(
             optional_include_launch(
@@ -226,6 +235,11 @@ def generate_launch_description() -> LaunchDescription:
             'launch_hsv',
             default_value='true',
             description='Include r550_hsv color detection node if installed.',
+        ),
+        DeclareLaunchArgument(
+            'launch_fusion',
+            default_value='true',
+            description='Include r550_fusion 3D LiDAR-camera fusion node if installed.',
         ),
         DeclareLaunchArgument(
             'launch_web',

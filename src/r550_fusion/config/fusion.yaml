@@ -1,0 +1,20 @@
+/r550_fusion:
+  ros__parameters:
+    detections_topic: "/hsv/detections"
+    scan_topic: "/scan"
+    camera_info_topic: "/camera/camera_info"
+    targets_topic: "/perception/targets"
+    map_frame: "map"
+    laser_frame: "laser_link"
+    camera_frame: "camera_optical_frame"
+    # Ref: docs/REFERENCE.md#HW-C70 (angular tolerance covering ~65 px at fx=822.8)
+    azimuth_tolerance_rad: 0.08
+    cluster_gap_m: 0.15
+    # Ref: docs/REFERENCE.md#HW-N10P (N10P range_min=0.10 m; 0.12 m filters chassis returns)
+    min_range_m: 0.12
+    # Ref: docs/REFERENCE.md#HW-TRACK (1.60 x 1.60 m indoor arena)
+    max_range_m: 5.0
+    foreground_margin_m: 0.08
+    min_cluster_points: 1
+    scan_timeout_sec: 0.5
+    tf_timeout_sec: 0.05
