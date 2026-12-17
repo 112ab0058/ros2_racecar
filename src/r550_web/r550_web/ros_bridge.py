@@ -25,6 +25,11 @@ from sensor_msgs.msg import BatteryState, CompressedImage, LaserScan
 from std_srvs.srv import Trigger
 import tf2_ros
 
+try:
+    from diagnostic_msgs.msg import DiagnosticArray
+except ImportError:  # pragma: no cover - allows pure-Python host tests without diagnostic_msgs
+    DiagnosticArray = None
+
 LOGGER = logging.getLogger(__name__)
 
 FULL_RIGHT_RADIUS = 0.35
@@ -363,6 +368,7 @@ class RosBridge:
         self._rolling_goal: dict[str, float] | None = None
         self._vlm_history: deque[dict[str, Any]] = deque(maxlen=50)
         self._vlm_rev: int = 0
+        self._diagnostics: dict[str, dict[str, Any]] = {}
 
         # On-demand CompressedImage subscriptions
         self._image_watch_counts: dict[str, int] = {}
@@ -388,6 +394,8 @@ class RosBridge:
         self.node.create_subscription(NavPath, "/plan", self._on_plan, 10)
         self.node.create_subscription(PoseStamped, "/mission/rolling_goal", self._on_rolling_goal, 10)
         self.node.create_subscription(VlmResult, "/vlm/result", self._on_vlm_result, 10)
+        if DiagnosticArray is not None:
+            self.node.create_subscription(DiagnosticArray, "/diagnostics", self._on_diagnostics, 10)
 
         self._control_timer = self.node.create_timer(1.0 / control_rate_hz, self._control_tick)
         self._executor: SingleThreadedExecutor | None = None
@@ -587,6 +595,37 @@ class RosBridge:
         with self._lock:
             self._vlm_rev += 1
             self._vlm_history.appendleft(item)
+
+    def _on_diagnostics(self, msg: Any) -> None:
+        now = time.monotonic()
+        level_map = {0: "OK", 1: "WARN", 2: "ERROR", 3: "STALE"}
+        updates: dict[str, dict[str, Any]] = {}
+        for st in getattr(msg, "status", []):
+            raw_lvl = getattr(st, "level", 0)
+            if isinstance(raw_lvl, (bytes, bytearray)) and raw_lvl:
+                lvl_int = int(raw_lvl[0])
+            else:
+                try:
+                    lvl_int = int(raw_lvl)
+                except (TypeError, ValueError):
+                    lvl_int = 3
+            name = str(getattr(st, "name", "") or "unknown")
+            values = {
+                str(kv.key): str(kv.value)
+                for kv in getattr(st, "values", [])
+                if hasattr(kv, "key") and hasattr(kv, "value")
+            }
+            updates[name] = {
+                "name": name,
+                "level": level_map.get(lvl_int, "STALE"),
+                "message": str(getattr(st, "message", "")),
+                "hardware_id": str(getattr(st, "hardware_id", "")),
+                "values": values,
+                "updated_at": now,
+            }
+        if updates:
+            with self._lock:
+                self._diagnostics.update(updates)
 
     # ---- On-demand CompressedImage Watching ----
 
@@ -834,6 +873,51 @@ class RosBridge:
     def get_vlm_history(self) -> tuple[int, list[dict[str, Any]]]:
         with self._lock:
             return self._vlm_rev, list(self._vlm_history)
+
+    def get_ros_health_snapshot(self) -> dict[str, Any]:
+        """Return a read-only summary of active ROS nodes and `/diagnostics` health."""
+        nodes: list[str] = []
+        try:
+            pairs = self.node.get_node_names_and_namespaces()
+            formatted = set()
+            for name, ns in pairs:
+                clean_ns = str(ns or "/").rstrip("/")
+                formatted.add(f"{clean_ns}/{name}" if clean_ns else f"/{name}")
+            nodes = sorted(formatted)
+        except Exception:
+            nodes = []
+
+        now = time.monotonic()
+        with self._lock:
+            diag_items = [
+                {
+                    "name": item["name"],
+                    "level": item["level"],
+                    "message": item["message"],
+                    "hardware_id": item["hardware_id"],
+                    "values": dict(item["values"]),
+                    "age_sec": round(max(0.0, now - item["updated_at"]), 1),
+                }
+                for item in self._diagnostics.values()
+            ]
+        diag_items.sort(key=lambda d: d["name"])
+
+        levels = {d["level"] for d in diag_items}
+        if "ERROR" in levels:
+            overall = "ERROR"
+        elif "WARN" in levels or "STALE" in levels:
+            overall = "WARN"
+        elif "OK" in levels:
+            overall = "OK"
+        else:
+            overall = "UNKNOWN"
+
+        return {
+            "status": overall,
+            "node_count": len(nodes),
+            "nodes": nodes,
+            "diagnostics": diag_items,
+        }
 
     # ---- Async ROS Service Client Helpers ----
 

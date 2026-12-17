@@ -1,4 +1,4 @@
-"""Launch description for the R550 Unified Web Console (:9443)."""
+"""Launch description for R550 Control Console (:9443) and Telemetry Monitor (:9444)."""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable
@@ -13,7 +13,12 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "port",
                 default_value="9443",
-                description="HTTPS/WSS listen port for R550 Unified Web Console",
+                description="HTTPS/WSS listen port for R550 Control Console",
+            ),
+            DeclareLaunchArgument(
+                "monitor_port",
+                default_value="9444",
+                description="HTTP/WS listen port for R550 read-only Telemetry Monitor",
             ),
             DeclareLaunchArgument(
                 "var_dir",
@@ -31,6 +36,7 @@ def generate_launch_description() -> LaunchDescription:
                 description="Whether to auto-start the ROS stack on console startup",
             ),
             SetEnvironmentVariable("R550_WEB_PORT", LaunchConfiguration("port")),
+            SetEnvironmentVariable("R550_MONITOR_PORT", LaunchConfiguration("monitor_port")),
             SetEnvironmentVariable("R550_VAR_DIR", LaunchConfiguration("var_dir")),
             SetEnvironmentVariable("R550_WS_DIR", LaunchConfiguration("ws_dir")),
             SetEnvironmentVariable(

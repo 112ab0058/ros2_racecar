@@ -28,12 +28,23 @@ from .auth import (
     verify_token,
 )
 from .certs import CertManager
+from .host_metrics import HostMetricsCollector
 from .ros_bridge import RosBridge
 from .schema_registry import SchemaRegistry
 from .stack_manager import StackManager
 
 LOGGER = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# Ref: docs/REFERENCE.md#ENV-CONFIG
+DEFAULT_WEB_HOST = "0.0.0.0"
+# Ref: docs/REFERENCE.md#ENV-CONFIG (Control Console HTTPS/WSS port)
+DEFAULT_WEB_PORT = 9443
+# Ref: docs/REFERENCE.md#ENV-CONFIG (Read-only Telemetry Monitor HTTP/WS port)
+DEFAULT_MONITOR_PORT = 9444
+# Ref: docs/REFERENCE.md#ENV-CONFIG (Read-only monitor push cadence)
+MONITOR_STATUS_INTERVAL_SEC = 0.5
+MONITOR_NAV_INTERVAL_SEC = 0.5
 
 _MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -84,6 +95,15 @@ async def _parse_optional_json(request: Request) -> dict[str, Any]:
         return parsed if isinstance(parsed, dict) else {}
     except Exception:
         return {}
+
+
+def _serve_static_asset(rel_path: str) -> Response:
+    target = (STATIC_DIR / rel_path).resolve()
+    static_root = STATIC_DIR.resolve()
+    if static_root not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="Static asset not found")
+    media = _MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
+    return FileResponse(path=str(target), media_type=media)
 
 
 def _install_token_redaction(token: str) -> None:
@@ -171,12 +191,7 @@ def create_app(
 
     @app.get("/static/{rel_path:path}")
     async def static_asset(rel_path: str) -> Response:
-        target = (STATIC_DIR / rel_path).resolve()
-        static_root = STATIC_DIR.resolve()
-        if static_root not in target.parents or not target.is_file():
-            raise HTTPException(status_code=404, detail="Static asset not found")
-        media = _MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
-        return FileResponse(path=str(target), media_type=media)
+        return _serve_static_asset(rel_path)
 
     # ---- Stack Lifecycle, Preflight, Maps, and Bags ----
 
@@ -649,21 +664,166 @@ def create_app(
     return app
 
 
+def create_monitor_app(
+    *,
+    stack_manager: StackManager,
+    ros_bridge: RosBridge,
+    host_metrics: HostMetricsCollector | None = None,
+) -> FastAPI:
+    """Create the read-only Telemetry Monitor FastAPI app (:9444).
+
+    Why: Served over plain HTTP/WS without console_token and without any /ws/control
+    or mutating REST routes so spectators/debuggers can never preempt :9443 control
+    heartbeat or trigger ESTOP on disconnect.
+    """
+    collector = host_metrics or HostMetricsCollector()
+    app = FastAPI(title="R550 Telemetry Monitor")
+
+    def _build_monitor_status() -> dict[str, Any]:
+        snap = ros_bridge.get_status_snapshot()
+        snap["stack"] = stack_manager.status()
+        ros_health = (
+            ros_bridge.get_ros_health_snapshot()
+            if hasattr(ros_bridge, "get_ros_health_snapshot")
+            else {"status": "UNKNOWN", "node_count": 0, "nodes": [], "diagnostics": []}
+        )
+        return {
+            "status": snap,
+            "host": collector.collect(),
+            "ros_health": ros_health,
+        }
+
+    @app.get("/")
+    async def monitor_index() -> Response:
+        monitor_file = STATIC_DIR / "monitor.html"
+        if not monitor_file.is_file():
+            return HTMLResponse(
+                "<!doctype html><html><body><h1>R550 Telemetry Monitor</h1></body></html>",
+                headers={"Cache-Control": "no-store"},
+            )
+        return HTMLResponse(
+            monitor_file.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/static/{rel_path:path}")
+    async def monitor_static_asset(rel_path: str) -> Response:
+        return _serve_static_asset(rel_path)
+
+    @app.get("/api/health")
+    async def monitor_health() -> JSONResponse:
+        return JSONResponse(
+            content={
+                "status": "ok",
+                "role": "monitor",
+                "stack_running": stack_manager.is_running(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/monitor/snapshot")
+    async def monitor_snapshot() -> JSONResponse:
+        payload = await asyncio.to_thread(_build_monitor_status)
+        return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/monitor/map")
+    async def monitor_map() -> JSONResponse:
+        nav_snap = ros_bridge.get_nav_snapshot(last_map_rev=-1)
+        return JSONResponse(content=nav_snap, headers={"Cache-Control": "no-store"})
+
+    @app.websocket("/ws/monitor")
+    async def ws_monitor(websocket: WebSocket) -> None:
+        # Why: Read-only monitor WS accepts connections without console_token and
+        # never notifies ControlSupervisor on connect/disconnect.
+        await websocket.accept()
+        subs: set[str] = {"status", "map", "scan", "path", "vlm"}
+        last_status_sent = 0.0
+        last_nav_sent = 0.0
+        last_map_rev = -1
+        last_vlm_rev = -1
+
+        try:
+            while True:
+                try:
+                    raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.05)
+                    msg = json.loads(raw)
+                    if isinstance(msg, dict) and msg.get("type") == "subscribe":
+                        raw_streams = msg.get("streams")
+                        if isinstance(raw_streams, list):
+                            subs = {str(s) for s in raw_streams}
+                            last_map_rev = -1
+                except asyncio.TimeoutError:
+                    pass
+                except (ValueError, TypeError):
+                    pass
+
+                now = time.monotonic()
+                if "status" in subs and (now - last_status_sent) >= MONITOR_STATUS_INTERVAL_SEC:
+                    last_status_sent = now
+                    payload = await asyncio.to_thread(_build_monitor_status)
+                    await websocket.send_text(json.dumps({"type": "status", **payload}))
+
+                if any(k in subs for k in ("map", "scan", "path", "nav")) and (now - last_nav_sent) >= MONITOR_NAV_INTERVAL_SEC:
+                    last_nav_sent = now
+                    nav_snap = ros_bridge.get_nav_snapshot(last_map_rev=last_map_rev)
+                    last_map_rev = nav_snap["map_rev"]
+                    await websocket.send_text(json.dumps(nav_snap))
+
+                if "vlm" in subs:
+                    vlm_rev, vlm_items = ros_bridge.get_vlm_history()
+                    if vlm_rev != last_vlm_rev:
+                        last_vlm_rev = vlm_rev
+                        await websocket.send_text(
+                            json.dumps({"type": "vlm", "rev": vlm_rev, "items": vlm_items})
+                        )
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            LOGGER.debug("Monitor WS closed: %s", exc)
+
+    return app
+
+
+async def _serve_dual(console_server: uvicorn.Server, monitor_server: uvicorn.Server) -> None:
+    """Run :9443 Control Console and :9444 Telemetry Monitor in one asyncio loop."""
+    tasks = [
+        asyncio.create_task(console_server.serve()),
+        asyncio.create_task(monitor_server.serve()),
+    ]
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    # Why: If either server exits or receives a shutdown signal, signal the sibling
+    # server to exit cleanly so the shared process never hangs half-alive.
+    console_server.should_exit = True
+    monitor_server.should_exit = True
+    for task in pending:
+        await task
+    for task in done:
+        exc = task.exception()
+        if exc is not None:
+            raise exc
+
+
 def _parse_args(args: list[str] | None = None) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(
         prog="web_console",
-        description="R550 Unified Web Console (:9443)",
+        description="R550 Control Console (:9443) & Telemetry Monitor (:9444)",
     )
     parser.add_argument(
         "--host",
-        default=os.environ.get("R550_WEB_HOST", "0.0.0.0"),
+        default=os.environ.get("R550_WEB_HOST", DEFAULT_WEB_HOST),
         help="Bind host address (default: R550_WEB_HOST or 0.0.0.0)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("R550_WEB_PORT", "9443")),
-        help="HTTPS/WSS listen port (default: R550_WEB_PORT or 9443)",
+        default=int(os.environ.get("R550_WEB_PORT", str(DEFAULT_WEB_PORT))),
+        help="Control Console HTTPS/WSS listen port (default: R550_WEB_PORT or 9443)",
+    )
+    parser.add_argument(
+        "--monitor-port",
+        type=int,
+        default=int(os.environ.get("R550_MONITOR_PORT", str(DEFAULT_MONITOR_PORT))),
+        help="Telemetry Monitor HTTP/WS listen port (default: R550_MONITOR_PORT or 9444)",
     )
     parser.add_argument(
         "--var-dir",
@@ -686,6 +846,7 @@ def main(args: list[str] | None = None) -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     port = int(parsed.port)
+    monitor_port = int(parsed.monitor_port)
     host = str(parsed.host)
     var_dir = Path(parsed.var_dir)
     ws_dir = Path(parsed.ws_dir)
@@ -696,6 +857,7 @@ def main(args: list[str] | None = None) -> int:
     cert_manager = CertManager(certs_dir)
     stack_manager = StackManager(ws_dir=ws_dir, var_dir=var_dir)
     schema_registry = SchemaRegistry(var_dir=var_dir)
+    host_metrics = HostMetricsCollector()
 
     rclpy.init(args=ros_args)
     ros_bridge = RosBridge()
@@ -713,24 +875,41 @@ def main(args: list[str] | None = None) -> int:
         schema_registry=schema_registry,
         ros_bridge=ros_bridge,
     )
+    monitor_app = create_monitor_app(
+        stack_manager=stack_manager,
+        ros_bridge=ros_bridge,
+        host_metrics=host_metrics,
+    )
 
     LOGGER.info(
-        "R550 Unified Web Console listening on https://%s:%d (token stored in %s/console_token)",
+        "R550 Control Console listening on https://%s:%d (token stored in %s/console_token)",
         host,
         port,
         certs_dir,
     )
+    LOGGER.info(
+        "R550 Telemetry Monitor listening on http://%s:%d (read-only, no token)",
+        host,
+        monitor_port,
+    )
 
-    config = uvicorn.Config(
+    console_config = uvicorn.Config(
         app,
         host=host,
         port=port,
         log_level="info",
         ssl_context_factory=lambda _cfg, _default: cert_manager.ssl_context,
     )
-    server = uvicorn.Server(config)
+    monitor_config = uvicorn.Config(
+        monitor_app,
+        host=host,
+        port=monitor_port,
+        log_level="info",
+    )
+    console_server = uvicorn.Server(console_config)
+    monitor_server = uvicorn.Server(monitor_config)
     try:
-        server.run()
+        asyncio.run(_serve_dual(console_server, monitor_server))
     finally:
         stack_manager.close()
         ros_bridge.close()

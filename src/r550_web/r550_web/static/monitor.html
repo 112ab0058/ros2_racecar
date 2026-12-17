@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R550 唯讀監看台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .readonly-badge {
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--info);
+      background: #13253a;
+      color: #9ecbff;
+      font-weight: 700;
+      font-size: 0.9rem;
+      white-space: nowrap;
+    }
+    .mon-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 12px;
+    }
+    .mon-kv {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px 12px;
+      font-size: 0.9rem;
+    }
+    .mon-kv dt { color: var(--muted); }
+    .mon-kv dd { margin: 0; font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-word; }
+    .mon-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: #0d131a;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      margin: 4px 0 10px;
+    }
+    .mon-bar-fill {
+      height: 100%;
+      background: var(--info);
+      transition: width 0.25s ease;
+    }
+    .mon-bar-fill.warn { background: var(--warn); }
+    .mon-bar-fill.bad { background: var(--danger); }
+    .mon-list {
+      list-style: none;
+      padding: 0;
+      margin: 6px 0 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mon-diag-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      margin-top: 8px;
+    }
+    .mon-diag-table th, .mon-diag-table td {
+      text-align: left;
+      padding: 5px 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .mon-diag-table th { color: var(--muted); font-weight: 600; }
+    .lvl-OK { color: #8ddb9e; font-weight: 700; }
+    .lvl-WARN, .lvl-STALE { color: #f2cc60; font-weight: 700; }
+    .lvl-ERROR { color: #ff8e88; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <span class="readonly-badge">唯讀監看台 · 免權杖</span>
+      <div id="mon-mode-banner" class="mode-banner mode-idle">
+        <div class="mode-main">
+          <span id="mon-mode">IDLE</span>
+          <span id="mon-mode-sub" class="banner-sub">連線中...</span>
+        </div>
+        <div id="mon-mode-reason" class="banner-reason"></div>
+      </div>
+    </div>
+    <div class="chips-row">
+      <span id="mon-chip-ws" class="chip">監看連線 <b>連線中</b></span>
+      <span id="mon-chip-batt" class="chip">電池 <b>-- V</b></span>
+      <span id="mon-chip-vel" class="chip">速度 <b>0.00 / 0.00</b></span>
+      <span id="mon-chip-stack" class="chip">堆疊 <b>--</b></span>
+      <span id="mon-chip-ros" class="chip">ROS 健康 <b>UNKNOWN</b></span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="mon-grid">
+      <section class="card">
+        <h3>車體與任務遙測</h3>
+        <dl class="mon-kv">
+          <dt>安全狀態</dt><dd id="mon-safety">--</dd>
+          <dt>馬達輸出</dt><dd id="mon-motor">--</dd>
+          <dt>阻擋原因</dt><dd id="mon-block">--</dd>
+          <dt>任務模式</dt><dd id="mon-mission">--</dd>
+          <dt>圈數進度</dt><dd id="mon-laps">--</dd>
+          <dt>里程計位姿</dt><dd id="mon-odom">--</dd>
+        </dl>
+      </section>
+
+      <section class="card">
+        <h3>主機資源與模型駐留</h3>
+        <div class="mon-kv">
+          <span>CPU 使用率</span><span id="mon-cpu">-- %</span>
+        </div>
+        <div class="mon-bar"><div id="mon-cpu-bar" class="mon-bar-fill" style="width:0%"></div></div>
+
+        <div class="mon-kv">
+          <span>統一記憶體</span><span id="mon-mem">-- / -- MiB</span>
+        </div>
+        <div class="mon-bar"><div id="mon-mem-bar" class="mon-bar-fill" style="width:0%"></div></div>
+
+        <div class="mon-kv">
+          <span>Swap</span><span id="mon-swap">-- / -- MiB</span>
+        </div>
+        <div class="mon-bar"><div id="mon-swap-bar" class="mon-bar-fill" style="width:0%"></div></div>
+
+        <dl class="mon-kv">
+          <dt>熱區溫度</dt><dd id="mon-thermals">--</dd>
+          <dt>Ollama 駐留</dt><dd id="mon-ollama">--</dd>
+        </dl>
+      </section>
+    </div>
+
+    <section class="card" style="margin-top:12px;">
+      <h3>ROS 節點與 /diagnostics 健康摘要</h3>
+      <div class="mon-kv">
+        <dt>活躍節點 (<span id="mon-node-count">0</span>)</dt>
+        <dd><ul id="mon-node-list" class="mon-list"></ul></dd>
+      </div>
+      <table class="mon-diag-table">
+        <thead>
+          <tr><th>項目</th><th>狀態</th><th>訊息</th><th>更新 (s)</th></tr>
+        </thead>
+        <tbody id="mon-diag-body">
+          <tr><td colspan="4" class="banner-sub">尚無 /diagnostics 資料</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card" style="margin-top:12px;">
+      <h3>即時 2D 地圖 / 光達 / 路徑</h3>
+      <div class="canvas-box"><canvas id="mon-map-canvas" width="640" height="360"></canvas></div>
+    </section>
+
+    <section class="card" style="margin-top:12px;">
+      <h3>視覺語言旁路最新觀察（唯讀）</h3>
+      <div id="mon-vlm-list" class="banner-sub">尚無觀察紀錄</div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/monitor.js"></script>
+</body>
+</html>
