@@ -24,13 +24,13 @@ import threading
 import time
 from typing import Any
 
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Point, Twist
 import httpx
 from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 import pytest
-from r550_msgs.msg import MissionStatus, SafetyStatus
+from r550_msgs.msg import ColorDetection, ColorDetectionArray, MissionStatus, SafetyStatus
 from r550_msgs.srv import SetMissionMode
 from rcl_interfaces.msg import ParameterEvent
 from rcl_interfaces.srv import GetParameters
@@ -185,6 +185,7 @@ class _ProbeNode(Node):
         self.cmd_safe: list[tuple[float, float, float]] = []
         self.safety_msgs: list[SafetyStatus] = []
         self.mission_msgs: list[MissionStatus] = []
+        self.mission_inner_states: list[str] = []
         self.odom_count = 0
         self.scan_count = 0
         self.cam_count = 0
@@ -212,6 +213,7 @@ class _ProbeNode(Node):
         self.nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose")
         self.mission_srv = self.create_client(SetMissionMode, "/mission/set_mode")
         self.slam_reset_srv = self.create_client(Trigger, "/slam_toolbox/reset")
+        self.perception_pub = self.create_publisher(ColorDetectionArray, "/perception/targets", 10)
         self.base_param_cli = self.create_client(GetParameters, "/safety_gate_node/get_parameters")
         self.vlm_param_cli = self.create_client(GetParameters, "/r550_vlm/get_parameters")
         self.lifecycle_clients = {
@@ -242,9 +244,25 @@ class _ProbeNode(Node):
             self.cmd_safe.clear()
             self.safety_msgs.clear()
             self.mission_msgs.clear()
+            self.mission_inner_states.clear()
             self.odom_count = 0
             self.cam_count = 0
             self.map_count = 0
+
+    def publish_pink_targets(self) -> None:
+        """Publish synthetic L2 /perception/targets PINK landmarks in map frame."""
+        msg = ColorDetectionArray()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = "map"
+        for map_x, map_y in ((-0.11, -0.70), (0.21, -0.70)):
+            det = ColorDetection()
+            det.color = "PINK"
+            det.area = 1200.0
+            det.azimuth_rad = 0.0
+            det.has_3d_point = True
+            det.map_point = Point(x=map_x, y=map_y, z=0.10)
+            msg.detections.append(det)
+        self.perception_pub.publish(msg)
 
     def _on_truth(self, msg: Odometry) -> None:
         p = msg.pose.pose.position
@@ -271,6 +289,7 @@ class _ProbeNode(Node):
     def _on_mission(self, msg: MissionStatus) -> None:
         with self.lock:
             self.mission_msgs.append(msg)
+            self.mission_inner_states.append(msg.inner_state)
 
     def _on_odom(self, _msg: Odometry) -> None:
         with self.lock:
@@ -403,6 +422,7 @@ async def _run_autonomous_lap_over_ws(
     *,
     direction: str,
     target_laps: int = 2,
+    visual_events_enabled: bool = False,
     timeout_sec: float = 95.0,
     on_tick_cb=None,
 ) -> MissionStatus:
@@ -413,7 +433,7 @@ async def _run_autonomous_lap_over_ws(
             json={
                 "target_laps": target_laps,
                 "direction": direction,
-                "visual_events_enabled": False,
+                "visual_events_enabled": visual_events_enabled,
                 "strict_hold": False,
             },
         )
@@ -1012,6 +1032,53 @@ fields:
 
             _stop_stack_and_assert_no_orphans(client, base_url, token, pgid3)
             active_pgids.remove(pgid3)
+
+            # ------------------------------------------------------------
+            # (e-3) L2 /perception/targets PINK -> L4 PARK_PINK -> IDLE (COMPLETED)
+            # ------------------------------------------------------------
+            probe.reset_counters()
+            start_pink = client.post(
+                f"{base_url}/api/stack/start?k={token}",
+                json={"launch_cmd": base_launch_cw, "skip_preflight": True},
+            )
+            assert start_pink.status_code == 200, start_pink.text
+            pgid4 = os.getpgid(int(start_pink.json()["pid"]))
+            active_pgids.append(pgid4)
+
+            _wait_stack_ready(probe, require_vlm=False, timeout_sec=55.0)
+
+            async def _publish_pink_tick() -> None:
+                probe.publish_pink_targets()
+
+            probe.start_run_capture()
+            pink_final = asyncio.run(
+                _run_autonomous_lap_over_ws(
+                    base_url,
+                    ws_base,
+                    token,
+                    ca_ctx,
+                    probe,
+                    direction="ccw",
+                    target_laps=1,
+                    visual_events_enabled=True,
+                    timeout_sec=110.0,
+                    on_tick_cb=_publish_pink_tick,
+                )
+            )
+            pink_truths, pink_cmds = probe.stop_run_capture()
+            assert pink_final.outer_mode == "IDLE"
+            assert pink_final.completed_laps == 1
+            assert pink_final.stop_reason == "COMPLETED"
+            with probe.lock:
+                seen_states = list(probe.mission_inner_states)
+            assert "PARK_PINK" in seen_states, f"Expected PARK_PINK in {seen_states}"
+            assert "FINISH_STOP" not in seen_states, (
+                f"Expected direct IDLE completion from PARK_PINK without FINISH_STOP: {seen_states}"
+            )
+            _assert_lap_metrics(pink_truths, pink_cmds, "PINK-1lap")
+
+            _stop_stack_and_assert_no_orphans(client, base_url, token, pgid4)
+            active_pgids.remove(pgid4)
 
         # Verify token never leaked into server logs
         for line in log_records:

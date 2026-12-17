@@ -29,6 +29,19 @@ CORNER_REVERSE_MIN_DIST_M = 0.18
 CORNER_REVERSE_MAX_DIST_M = 0.30
 CORNER_PRE_ORIENT_RAD = 0.35
 
+# Ref: docs/REFERENCE.md#HW-GEOM (rear axle to chassis geometric center offset)
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-15 (compensate rear-axle origin so chassis center sits in pocket)
+REAR_AXLE_TO_CHASSIS_CENTER_M = 0.1045
+
+# Ref: docs/REFERENCE.md#HW-TRACK (pink pocket must fit 0.271 m x 0.190 m chassis)
+POCKET_MIN_LENGTH_M = 0.30
+POCKET_MAX_LENGTH_M = 0.90
+POCKET_MIN_WIDTH_M = 0.22
+
+# Spatial clustering radius (m) for deduplicating cross-lap PINK 3D observations in map frame.
+PINK_CLUSTER_RADIUS_M = 0.25
+DIVIDER_SKIP_MAX_M = 0.14
+
 
 def wrap_angle(angle: float) -> float:
     """Wrap angle in radians to (-pi, pi]."""
@@ -66,6 +79,28 @@ class VisualTarget:
     map_x: float = 0.0
     map_y: float = 0.0
     lateral_shift_m: float = 0.13
+
+
+@dataclass(frozen=True, slots=True)
+class PinkCluster:
+    """Clustered 3D PINK divider landmark in map coordinates."""
+
+    x: float
+    y: float
+    count: int = 1
+    max_area: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class PinkPocket:
+    """Valid parking pocket bounded by a PINK divider and a wall or second PINK divider."""
+
+    center_x: float
+    center_y: float
+    heading_yaw: float
+    length_m: float
+    width_m: float
+    clearance_m: float
 
 
 @dataclass(slots=True)
@@ -780,3 +815,292 @@ def compute_rolling_goal(
             grid, pose, base_goal, visual_offset, reachable_safe, wall_dist, effective_margin_m
         )
     return base_goal
+
+
+def _estimate_pocket_tangent_angles(
+    grid: OccupancyGridSnapshot,
+    cluster: PinkCluster,
+    pink_clusters: Sequence[PinkCluster],
+    occupied: np.ndarray,
+    *,
+    occupied_threshold: int = 50,
+) -> list[float]:
+    """Return candidate corridor tangent angles (in [0, pi)) around a PINK landmark."""
+    angles: list[float] = []
+
+    # Direct inter-divider axes for pairs within pocket search range.
+    for other in pink_clusters:
+        if other is cluster:
+            continue
+        dx = other.x - cluster.x
+        dy = other.y - cluster.y
+        dist = math.hypot(dx, dy)
+        if 0.15 <= dist <= POCKET_MAX_LENGTH_M + 0.25:
+            ang = math.atan2(dy, dx) % math.pi
+            angles.append(ang)
+
+    # Probe local corridor openness from the corridor centerline near the landmark
+    # (maximizing wall_dist so perpendicular rays never hit the divider itself).
+    wall_dist = compute_wall_distance_m(occupied, grid.resolution, max_radius_m=0.80)
+    col0, row0 = grid.world_to_cell(cluster.x, cluster.y)
+    probe_x, probe_y = cluster.x, cluster.y
+    best_score = -float('inf')
+    search_cells = max(2, int(math.ceil(0.35 / grid.resolution)))
+    for dr in range(-search_cells, search_cells + 1):
+        r = row0 + dr
+        if not (0 <= r < grid.height):
+            continue
+        for dc in range(-search_cells, search_cells + 1):
+            c = col0 + dc
+            if not (0 <= c < grid.width):
+                continue
+            if occupied[r, c] or int(grid.data[r, c]) < 0:
+                continue
+            wx, wy = grid.cell_to_world(c, r)
+            d = math.hypot(wx - cluster.x, wy - cluster.y)
+            if d > 0.38:
+                continue
+            score = float(wall_dist[r, c]) - 0.15 * d
+            if score > best_score:
+                best_score = score
+                probe_x, probe_y = wx, wy
+
+    scored: list[tuple[float, float]] = []
+    num_bins = 16
+    for k in range(num_bins):
+        theta = k * (math.pi / float(num_bins))
+        open_pos = _cast_openness_m(
+            grid, probe_x, probe_y, theta, max_dist_m=1.8, occupied_threshold=occupied_threshold
+        )
+        open_neg = _cast_openness_m(
+            grid,
+            probe_x,
+            probe_y,
+            theta + math.pi,
+            max_dist_m=1.8,
+            occupied_threshold=occupied_threshold,
+        )
+        perp_pos = _cast_free_distance_m(
+            grid,
+            probe_x,
+            probe_y,
+            theta + math.pi / 2.0,
+            max_dist_m=1.8,
+            occupied_threshold=occupied_threshold,
+        )
+        perp_neg = _cast_free_distance_m(
+            grid,
+            probe_x,
+            probe_y,
+            theta - math.pi / 2.0,
+            max_dist_m=1.8,
+            occupied_threshold=occupied_threshold,
+        )
+        # Why: corridor tangent maximizes longitudinal openness divided by perpendicular width,
+        # preventing diagonal rays across the lane from masquerading as longitudinal pockets.
+        aspect = (open_pos + open_neg) / max(0.20, perp_pos + perp_neg)
+        scored.append((aspect, theta))
+
+    if scored:
+        scored.sort(key=lambda item: item[0], reverse=True)
+        best_aspect = scored[0][0]
+        for aspect, theta in scored:
+            if aspect >= 0.90 * best_aspect:
+                if all(abs(wrap_angle(theta - a)) > 0.18 and abs(wrap_angle(theta - a - math.pi)) > 0.18 for a in angles):
+                    angles.append(theta)
+        if not angles:
+            angles.append(scored[0][1])
+
+    return angles
+
+
+def _scan_pocket_along_ray(
+    grid: OccupancyGridSnapshot,
+    cluster: PinkCluster,
+    dir_angle: float,
+    pink_clusters: Sequence[PinkCluster],
+    wall_dist: np.ndarray,
+    *,
+    occupied_threshold: int = 50,
+) -> tuple[float, float, float, float, float] | None:
+    """Scan from a PINK cluster along dir_angle for a valid parking pocket."""
+    ux = math.cos(dir_angle)
+    uy = math.sin(dir_angle)
+    step = max(0.01, 0.5 * grid.resolution)
+
+    # Why: a 3D PINK landmark often sits on/inside the divider's occupied cells; skip past
+    # the divider thickness before measuring the free pocket span.
+    d = 0.0
+    d_start: float | None = None
+    while d <= DIVIDER_SKIP_MAX_M + 1e-9:
+        px = cluster.x + d * ux
+        py = cluster.y + d * uy
+        col, row = grid.world_to_cell(px, py)
+        if grid.in_bounds(col, row) and 0 <= int(grid.data[row, col]) < occupied_threshold:
+            d_start = d
+            break
+        d += step
+    if d_start is None:
+        return None
+
+    other_stop_d = float('inf')
+    for other in pink_clusters:
+        if other is cluster:
+            continue
+        dx = other.x - cluster.x
+        dy = other.y - cluster.y
+        proj_d = dx * ux + dy * uy
+        perp_d = -dx * uy + dy * ux
+        if proj_d > d_start + 0.05 and abs(perp_d) <= 0.15:
+            other_stop_d = min(other_stop_d, max(d_start, proj_d - 0.02))
+
+    max_scan_d = min(other_stop_d, d_start + POCKET_MAX_LENGTH_M + 0.25)
+    d_end = d_start
+    d = d_start + step
+    while d <= max_scan_d + 1e-9:
+        px = cluster.x + d * ux
+        py = cluster.y + d * uy
+        col, row = grid.world_to_cell(px, py)
+        if not grid.in_bounds(col, row):
+            break
+        val = int(grid.data[row, col])
+        if val < 0 or val >= occupied_threshold:
+            break
+        d_end = d
+        d += step
+
+    if other_stop_d < float('inf') and d_end >= other_stop_d - step:
+        d_end = min(d_end + step, other_stop_d)
+    else:
+        d_end = d_end + step
+
+    length_m = d_end - d_start
+    if not (POCKET_MIN_LENGTH_M - 1e-6 <= length_m <= POCKET_MAX_LENGTH_M + 1e-6):
+        return None
+
+    mid_d = 0.5 * (d_start + d_end)
+    mx = cluster.x + mid_d * ux
+    my = cluster.y + mid_d * uy
+    nx = -uy
+    ny = ux
+
+    d_pos = _cast_free_distance_m(
+        grid, mx, my, dir_angle + math.pi / 2.0, max_dist_m=1.0, occupied_threshold=occupied_threshold
+    )
+    d_neg = _cast_free_distance_m(
+        grid, mx, my, dir_angle - math.pi / 2.0, max_dist_m=1.0, occupied_threshold=occupied_threshold
+    )
+    width_m = d_pos + d_neg
+    if width_m < POCKET_MIN_WIDTH_M - 1e-6:
+        return None
+
+    cx, cy = mx, my
+    if d_neg < CHASSIS_HALF_WIDTH_FLOOR_M and d_pos > CHASSIS_HALF_WIDTH_FLOOR_M:
+        shift = min(CHASSIS_HALF_WIDTH_FLOOR_M - d_neg, 0.5 * (d_pos - d_neg))
+        cx = mx + shift * nx
+        cy = my + shift * ny
+    elif d_pos < CHASSIS_HALF_WIDTH_FLOOR_M and d_neg > CHASSIS_HALF_WIDTH_FLOOR_M:
+        shift = min(CHASSIS_HALF_WIDTH_FLOOR_M - d_pos, 0.5 * (d_neg - d_pos))
+        cx = mx - shift * nx
+        cy = my - shift * ny
+
+    col_c, row_c = grid.world_to_cell(cx, cy)
+    if not grid.in_bounds(col_c, row_c) or int(grid.data[row_c, col_c]) >= occupied_threshold:
+        return None
+
+    clearance_m = float(wall_dist[row_c, col_c])
+    return (cx, cy, length_m, width_m, clearance_m)
+
+
+def select_pink_pocket(
+    grid: OccupancyGridSnapshot,
+    pose: Pose2D,
+    pink_clusters: Sequence[PinkCluster],
+    *,
+    occupied_threshold: int = 50,
+) -> PinkPocket | None:
+    """Select the smallest valid parking pocket adjacent to clustered PINK landmarks."""
+    if not pink_clusters:
+        return None
+
+    occupied = grid.data >= occupied_threshold
+    wall_dist = compute_wall_distance_m(occupied, grid.resolution, max_radius_m=0.60)
+
+    best_pocket: PinkPocket | None = None
+    best_key: tuple[float, float, float] | None = None
+
+    for cluster in pink_clusters:
+        tangent_angles = _estimate_pocket_tangent_angles(
+            grid, cluster, pink_clusters, occupied, occupied_threshold=occupied_threshold
+        )
+        for theta in tangent_angles:
+            for dir_angle in (theta, wrap_angle(theta + math.pi)):
+                scanned = _scan_pocket_along_ray(
+                    grid,
+                    cluster,
+                    dir_angle,
+                    pink_clusters,
+                    wall_dist,
+                    occupied_threshold=occupied_threshold,
+                )
+                if scanned is None:
+                    continue
+                cx, cy, length_m, width_m, clearance_m = scanned
+                dist_to_pose = math.hypot(cx - pose.x, cy - pose.y)
+                if dist_to_pose > 0.05:
+                    approach_yaw = math.atan2(cy - pose.y, cx - pose.x)
+                    heading_yaw = (
+                        dir_angle
+                        if abs(wrap_angle(dir_angle - approach_yaw)) <= math.pi / 2.0
+                        else wrap_angle(dir_angle + math.pi)
+                    )
+                else:
+                    heading_yaw = (
+                        dir_angle
+                        if abs(wrap_angle(dir_angle - pose.yaw)) <= math.pi / 2.0
+                        else wrap_angle(dir_angle + math.pi)
+                    )
+
+                pocket = PinkPocket(
+                    center_x=cx,
+                    center_y=cy,
+                    heading_yaw=heading_yaw,
+                    length_m=length_m,
+                    width_m=width_m,
+                    clearance_m=clearance_m,
+                )
+                # Prefer smallest valid L_pocket, breaking ties by proximity and wall clearance.
+                key = (round(length_m, 4), dist_to_pose, -clearance_m)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_pocket = pocket
+
+    return best_pocket
+
+
+def compute_pink_parking_goal(
+    pocket: PinkPocket,
+    pose: Pose2D,
+    grid: OccupancyGridSnapshot | None = None,
+    *,
+    occupied_threshold: int = 50,
+) -> RollingGoal:
+    """Compute rear-axle-compensated parking goal so chassis center sits at pocket center."""
+    # Why: base_link is at the rear axle (0.1045 m behind chassis center); without subtracting
+    # this offset along pocket heading, the front bumper overshoots into the pocket boundary.
+    gx = pocket.center_x - REAR_AXLE_TO_CHASSIS_CENTER_M * math.cos(pocket.heading_yaw)
+    gy = pocket.center_y - REAR_AXLE_TO_CHASSIS_CENTER_M * math.sin(pocket.heading_yaw)
+
+    if grid is not None:
+        col, row = grid.world_to_cell(gx, gy)
+        if not grid.in_bounds(col, row) or int(grid.data[row, col]) >= occupied_threshold:
+            gx = pocket.center_x
+            gy = pocket.center_y
+
+    return RollingGoal(
+        x=gx,
+        y=gy,
+        yaw=pocket.heading_yaw,
+        clearance_m=pocket.clearance_m,
+        path_length_m=math.hypot(gx - pose.x, gy - pose.y),
+    )

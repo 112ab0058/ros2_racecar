@@ -7,6 +7,7 @@ import math
 from typing import Sequence
 
 from .rolling_goal import (
+    PINK_CLUSTER_RADIUS_M,
     RESOLVED_DIRECTIONS,
     VALID_DIRECTIONS,
     VISUAL_GREEN_LEFT,
@@ -14,13 +15,17 @@ from .rolling_goal import (
     VISUAL_PARK_PINK,
     VISUAL_RED_RIGHT,
     OccupancyGridSnapshot,
+    PinkCluster,
+    PinkPocket,
     Pose2D,
     RollingGoal,
     VisualTarget,
     compute_corner_reverse_pose,
+    compute_pink_parking_goal,
     compute_rolling_goal,
     detect_open_direction,
     forward_clearance_m,
+    select_pink_pocket,
     wrap_angle,
 )
 
@@ -170,6 +175,8 @@ class MissionStateMachine:
 
         self._visual_target: VisualTarget | None = None
         self._visual_last_seen: float | None = None
+        self._pink_clusters: list[PinkCluster] = []
+        self._pink_pocket: PinkPocket | None = None
         self._await_safety_autonomous = False
 
         self._last_progress_pose: Pose2D | None = None
@@ -521,6 +528,15 @@ class MissionStateMachine:
         if pose is None or grid is None:
             return self._output(cancel_nav_goal=cancel_goal)
 
+        # Accumulate and deduplicate 3D PINK divider landmarks across laps during racing/parking.
+        if self.visual_events_enabled and self.inner_state in (
+            INNER_CRUISE_LAP,
+            INNER_PASS_RED_RIGHT,
+            INNER_PASS_GREEN_LEFT,
+            INNER_PARK_PINK,
+        ):
+            self._record_pink_detections(detections)
+
         # FINISH_STOP: converge to start gate and finish cleanly
         if self.inner_state == INNER_FINISH_STOP:
             if self.start_gate is not None:
@@ -545,34 +561,18 @@ class MissionStateMachine:
                     return self._output(goal_to_send=finish_goal, cancel_nav_goal=cancel_goal)
             return self._output(cancel_nav_goal=cancel_goal)
 
-        # PARK_PINK: drive into pink zone and transition to FINISH_STOP on arrival
+        # PARK_PINK: dock inside selected pink pocket and complete mission in-place
         if self.inner_state == INNER_PARK_PINK:
             if nav_state == NAV_SUCCEEDED or (
                 self._active_goal is not None
                 and math.hypot(pose.x - self._active_goal.x, pose.y - self._active_goal.y)
                 <= self.finish_tolerance_m
             ):
-                self.inner_state = INNER_FINISH_STOP
-                self._visual_target = None
-                gate = self.start_gate or pose
-                dist_gate = math.hypot(pose.x - gate.x, pose.y - gate.y)
-                if (
-                    dist_gate > self.finish_tolerance_m
-                    and self._is_gate_ahead_reachable(pose, gate)
-                ):
-                    finish_goal = RollingGoal(
-                        x=gate.x,
-                        y=gate.y,
-                        yaw=gate.yaw,
-                        clearance_m=0.25,
-                        path_length_m=dist_gate,
-                    )
-                    self._active_goal = finish_goal
-                    self._last_goal_sent_time = now
-                    return self._output(goal_to_send=finish_goal, cancel_nav_goal=cancel_goal)
-                self._active_goal = None
+                # Why: Ticket 09 completes the mission directly inside the pocket instead of
+                # driving back to start_gate after parking.
+                self._complete_mission()
                 return self._output(cancel_nav_goal=True)
-            goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=force_goal)
+            goal = self._refresh_pink_parking_goal(now, grid, pose, nav_state, force=force_goal)
             return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
 
         # Lap progress tracking during CRUISE_LAP / PASS_RED_RIGHT / PASS_GREEN_LEFT
@@ -580,18 +580,33 @@ class MissionStateMachine:
             if self.target_laps > 0 and self.completed_laps >= self.target_laps:
                 if self.visual_events_enabled:
                     pink = self._select_detection(detections, frozenset({'PINK'}))
-                    if pink is not None:
+                    if self._pink_clusters or pink is not None:
                         self.inner_state = INNER_PARK_PINK
-                        self._visual_target = VisualTarget(
-                            mode=VISUAL_PARK_PINK,
-                            azimuth_rad=pink.azimuth_rad,
-                            has_3d_point=pink.has_3d_point,
-                            map_x=pink.map_x,
-                            map_y=pink.map_y,
-                            lateral_shift_m=self.visual_lateral_shift_m,
-                        )
+                        if self._pink_clusters:
+                            nearest = min(
+                                self._pink_clusters,
+                                key=lambda c: math.hypot(c.x - pose.x, c.y - pose.y),
+                            )
+                            self._visual_target = VisualTarget(
+                                mode=VISUAL_PARK_PINK,
+                                has_3d_point=True,
+                                map_x=nearest.x,
+                                map_y=nearest.y,
+                                lateral_shift_m=self.visual_lateral_shift_m,
+                            )
+                        elif pink is not None:
+                            self._visual_target = VisualTarget(
+                                mode=VISUAL_PARK_PINK,
+                                azimuth_rad=pink.azimuth_rad,
+                                has_3d_point=pink.has_3d_point,
+                                map_x=pink.map_x,
+                                map_y=pink.map_y,
+                                lateral_shift_m=self.visual_lateral_shift_m,
+                            )
                         self._visual_last_seen = now
-                        goal = self._maybe_refresh_goal(now, grid, pose, nav_state, force=True)
+                        goal = self._refresh_pink_parking_goal(
+                            now, grid, pose, nav_state, force=True
+                        )
                         return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
                 self.inner_state = INNER_FINISH_STOP
                 self._visual_target = None
@@ -638,6 +653,8 @@ class MissionStateMachine:
         self._last_goal_sent_time = None
         self._visual_target = None
         self._visual_last_seen = None
+        self._pink_clusters.clear()
+        self._pink_pocket = None
         self._consecutive_nav_aborts = 0
         self._abort_retry_at = None
         self._corner_attempts = 0
@@ -791,6 +808,72 @@ class MissionStateMachine:
             if best is None or det.area > best.area:
                 best = det
         return best
+
+    def _record_pink_detections(self, detections: Sequence[DetectionItem]) -> None:
+        """Cluster and deduplicate 3D PINK divider observations in map coordinates."""
+        for det in detections:
+            if det.color.strip().upper() != 'PINK':
+                continue
+            if not det.has_3d_point:
+                continue
+            if not (math.isfinite(det.map_x) and math.isfinite(det.map_y)):
+                continue
+
+            nearest_idx: int | None = None
+            nearest_dist = PINK_CLUSTER_RADIUS_M
+            for idx, cluster in enumerate(self._pink_clusters):
+                dist = math.hypot(det.map_x - cluster.x, det.map_y - cluster.y)
+                if dist <= nearest_dist:
+                    nearest_dist = dist
+                    nearest_idx = idx
+
+            if nearest_idx is not None:
+                c = self._pink_clusters[nearest_idx]
+                new_count = c.count + 1
+                self._pink_clusters[nearest_idx] = PinkCluster(
+                    x=(c.x * c.count + det.map_x) / float(new_count),
+                    y=(c.y * c.count + det.map_y) / float(new_count),
+                    count=new_count,
+                    max_area=max(c.max_area, det.area),
+                )
+            else:
+                self._pink_clusters.append(
+                    PinkCluster(x=det.map_x, y=det.map_y, count=1, max_area=det.area)
+                )
+
+    def _refresh_pink_parking_goal(
+        self,
+        now: float,
+        grid: OccupancyGridSnapshot,
+        pose: Pose2D,
+        nav_state: str,
+        *,
+        force: bool,
+    ) -> RollingGoal | None:
+        """Select the smallest valid pink pocket and compute rear-axle-compensated goal."""
+        if self._pink_clusters:
+            pocket = select_pink_pocket(grid, pose, self._pink_clusters)
+            if pocket is not None:
+                self._pink_pocket = pocket
+                candidate = compute_pink_parking_goal(pocket, pose, grid)
+                should_send = force or self._active_goal is None or nav_state == NAV_SUCCEEDED
+                if not should_send and self._active_goal is not None:
+                    if (
+                        self._last_goal_sent_time is None
+                        or (now - self._last_goal_sent_time) >= self.goal_min_update_period_s
+                    ):
+                        goal_shift = math.hypot(
+                            candidate.x - self._active_goal.x, candidate.y - self._active_goal.y
+                        )
+                        if goal_shift >= self.goal_shift_threshold_m:
+                            should_send = True
+                if should_send:
+                    self._active_goal = candidate
+                    self._last_goal_sent_time = now
+                    return candidate
+                return None
+
+        return self._maybe_refresh_goal(now, grid, pose, nav_state, force=force)
 
     def _update_visual_state(self, now: float, detections: Sequence[DetectionItem]) -> bool:
         if not self.visual_events_enabled:

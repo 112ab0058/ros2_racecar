@@ -274,33 +274,22 @@ def test_visual_events_red_green_pink_and_disabled_gate():
     assert out_pink.completed_laps == 2
     assert out_pink.inner_state == INNER_PARK_PINK
     assert out_pink.goal_to_send is not None
-    assert math.hypot(out_pink.goal_to_send.x - 0.05, out_pink.goal_to_send.y - (-0.48)) < 0.08
+    # Pocket from (0.05, -0.48) to east wall (0.80): center x=0.425, minus 0.1045 m rear-axle offset
+    assert math.hypot(out_pink.goal_to_send.x - 0.3205, out_pink.goal_to_send.y - (-0.48)) < 0.08
 
-    # Arrived at pink zone -> enters FINISH_STOP before completing cleanly to IDLE(COMPLETED)
+    # Arrived at pink pocket -> completes mission directly in IDLE(COMPLETED) without FINISH_STOP
     out_parked = sm.step(
         t + 1.0,
         grid=grid,
-        pose=Pose2D(0.05, -0.48, 0.0),
+        pose=Pose2D(out_pink.goal_to_send.x, out_pink.goal_to_send.y, out_pink.goal_to_send.yaw),
         safety=_healthy_safety(),
         detections=(),
         nav_state=NAV_SUCCEEDED,
         reset_done=True,
     )
-    assert out_parked.outer_mode == OUTER_AUTONOMOUS
-    assert out_parked.inner_state == INNER_FINISH_STOP
-
-    out_done = sm.step(
-        t + 1.2,
-        grid=grid,
-        pose=Pose2D(0.05, -0.48, 0.0),
-        safety=_healthy_safety(),
-        detections=(),
-        nav_state=NAV_ACTIVE,
-        reset_done=True,
-    )
-    assert out_done.outer_mode == OUTER_IDLE
-    assert out_done.inner_state == INNER_NONE
-    assert out_done.stop_reason == 'COMPLETED'
+    assert out_parked.outer_mode == OUTER_IDLE
+    assert out_parked.inner_state == INNER_NONE
+    assert out_parked.stop_reason == 'COMPLETED'
 
 
 def test_safety_fault_and_nav_abort_latch_estop_and_require_reset():
