@@ -36,6 +36,7 @@ from .protocol import (
     parse_sectors,
 )
 
+# Ref: docs/REFERENCE.md#HW-USB (N10P fixed by-id 0001 read-only port)
 DEFAULT_PORT = '/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0001-if00'
 
 # (name, default, description) — defaults must stay aligned with config/n10p.yaml.

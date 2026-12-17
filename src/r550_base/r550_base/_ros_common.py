@@ -12,25 +12,45 @@ from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 
-from .safety_gate import SOURCE_AUTONOMOUS, SOURCE_TELEOP, SafetyDecision, SafetyGate
+from .safety_gate import (
+    DEFAULT_AUTO_HEARTBEAT_TIMEOUT_SEC,
+    DEFAULT_BATTERY_FILTER_TIME_SEC,
+    DEFAULT_BATTERY_HYSTERESIS_V,
+    DEFAULT_CMD_TIMEOUT_SEC,
+    DEFAULT_COMMAND_RATE_HZ,
+    DEFAULT_FEEDBACK_TIMEOUT_SEC,
+    DEFAULT_MAX_ACCEL_MPS2,
+    DEFAULT_MAX_REVERSE_VX_MPS,
+    DEFAULT_MAX_VX_MPS,
+    DEFAULT_MAX_WZ_RADPS,
+    DEFAULT_MIN_BATTERY_VOLTAGE_V,
+    DEFAULT_MIN_STEER_VX_MPS,
+    DEFAULT_MIN_TURN_RADIUS_LEFT_M,
+    DEFAULT_MIN_TURN_RADIUS_RIGHT_M,
+    DEFAULT_TELEOP_HEARTBEAT_TIMEOUT_SEC,
+    SOURCE_AUTONOMOUS,
+    SOURCE_TELEOP,
+    SafetyDecision,
+    SafetyGate,
+)
 
 SAFETY_PARAMETERS: tuple[tuple[str, Any], ...] = (
-    ('command_rate', 20.0),
-    ('cmd_timeout', 0.3),
-    ('feedback_timeout', 0.5),
-    ('teleop_heartbeat_timeout', 0.35),
-    ('auto_heartbeat_timeout', 0.5),
-    ('max_vx', 0.3),
-    ('max_reverse_vx', 0.15),
-    ('max_wz', 1.0),
-    ('max_accel', 0.5),
-    ('min_steer_vx', 0.02),
-    ('min_turn_radius_left', 0.315),
-    ('min_turn_radius_right', 0.35),
+    ('command_rate', DEFAULT_COMMAND_RATE_HZ),
+    ('cmd_timeout', DEFAULT_CMD_TIMEOUT_SEC),
+    ('feedback_timeout', DEFAULT_FEEDBACK_TIMEOUT_SEC),
+    ('teleop_heartbeat_timeout', DEFAULT_TELEOP_HEARTBEAT_TIMEOUT_SEC),
+    ('auto_heartbeat_timeout', DEFAULT_AUTO_HEARTBEAT_TIMEOUT_SEC),
+    ('max_vx', DEFAULT_MAX_VX_MPS),
+    ('max_reverse_vx', DEFAULT_MAX_REVERSE_VX_MPS),
+    ('max_wz', DEFAULT_MAX_WZ_RADPS),
+    ('max_accel', DEFAULT_MAX_ACCEL_MPS2),
+    ('min_steer_vx', DEFAULT_MIN_STEER_VX_MPS),
+    ('min_turn_radius_left', DEFAULT_MIN_TURN_RADIUS_LEFT_M),
+    ('min_turn_radius_right', DEFAULT_MIN_TURN_RADIUS_RIGHT_M),
     ('straight_trim', 0.0),
-    ('min_battery_voltage', 10.5),
-    ('battery_hysteresis', 0.2),
-    ('battery_filter_time', 2.0),
+    ('min_battery_voltage', DEFAULT_MIN_BATTERY_VOLTAGE_V),
+    ('battery_hysteresis', DEFAULT_BATTERY_HYSTERESIS_V),
+    ('battery_filter_time', DEFAULT_BATTERY_FILTER_TIME_SEC),
 )
 
 GATE_TUNABLE_KEYS = frozenset({

@@ -5,6 +5,7 @@ r550_mission:
     target_laps: 2
     direction: "auto"
     lookahead_dist_m: 0.70
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-08 (wide-corridor margin; adapts down to 0.13 m in narrow lanes)
     wall_margin_m: 0.20
     visual_events_enabled: false
     goal_refresh_dist_m: 0.45

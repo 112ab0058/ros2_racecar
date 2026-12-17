@@ -5,16 +5,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+# Ref: docs/REFERENCE.md#HW-C30D (C30D serial frame format & scaling)
 FRAME_HEADER = 0x7B
 FRAME_TAIL = 0x7D
 CMD_FRAME_SIZE = 11
 FEEDBACK_FRAME_SIZE = 24
+# Ref: docs/REFERENCE.md#HW-USB (C30D 115200 8N1 on middle USB-C port, fixed by-id 0002)
 BAUD_RATE = 115200
 DEFAULT_SERIAL_PORT = '/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0002-if00'
 
-SPEED_SCALE = 1000.0   # m/s -> mm/s, rad/s -> mrad/s
-ACCEL_SCALE = 1672.0   # official WHEELTEC doc: raw / 1672 -> m/s^2
-GYRO_SCALE = 3753.0    # official WHEELTEC doc: raw / 3753 -> rad/s
+# Ref: docs/REFERENCE.md#HW-C30D (m/s -> mm/s, rad/s -> mrad/s, raw accel/gyro/voltage divisors)
+SPEED_SCALE = 1000.0
+ACCEL_SCALE = 1672.0
+GYRO_SCALE = 3753.0
+VOLTAGE_SCALE = 1000.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +105,7 @@ def decode_feedback(frame: bytes | bytearray) -> Feedback:
         gyro_x=_i16(raw, 14) / GYRO_SCALE,
         gyro_y=_i16(raw, 16) / GYRO_SCALE,
         gyro_z=_i16(raw, 18) / GYRO_SCALE,
-        voltage=int.from_bytes(raw[20:22], 'big') / 1000.0,
+        voltage=int.from_bytes(raw[20:22], 'big') / VOLTAGE_SCALE,
     )
 
 

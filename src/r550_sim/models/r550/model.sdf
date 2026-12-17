@@ -1,6 +1,8 @@
 <?xml version="1.0"?>
 <!--
   WHEELTEC R550 mini akm for Gazebo Harmonic. SIMULATION ONLY.
+  Ref: docs/REFERENCE.md#HW-GEOM (chassis geometry, wheelbase 0.144 m, track 0.162 m, SDF wheel r=0.0342 m, sensor extrinsics)
+  Ref: docs/PHYSICAL_DEFECTS.md#PHY-15 (rear axle base_link origin, chassis center x=+0.1045 m)
 
   Frame convention (REP-103: +x forward, +y left, +z up):
     base_link = center of rear axle at wheel-axle height (z = 0.035 m above ground).
@@ -296,6 +298,7 @@
     <!--
       AckermannSteering plugin:
         - steer_p_gain = 20.0 (tau ~ 0.05 s, matching real servo)
+        - Ref: docs/REFERENCE.md#HW-STEER (steer_p_gain = 20.0)
         - NO min/max_velocity or acceleration limits here (gz-sim 8 clips angular.z too)
         - Safety Gate enforces velocity, curvature, and timeout limits upstream on /cmd_vel_safe
     -->

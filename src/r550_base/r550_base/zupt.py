@@ -6,6 +6,11 @@ import collections
 
 import numpy as np
 
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-01 (ZUPT + ScanStill boot gyro re-zero bounds)
+DEFAULT_ZUPT_MAX_REZERO_RADPS = 0.5
+DEFAULT_SCAN_STILL_WINDOW_SEC = 1.0
+DEFAULT_SCAN_STILL_TOL_M = 0.01
+
 
 class GyroBias:
     """Zero-velocity update (ZUPT) gyro bias estimator with ScanStill boot re-zero."""
@@ -21,7 +26,7 @@ class GyroBias:
         max_bias: float = 0.02,
         rezero_time: float = 0.5,
         rezero_std: float = 0.003,
-        max_rezero: float = 0.5,
+        max_rezero: float = DEFAULT_ZUPT_MAX_REZERO_RADPS,
     ) -> None:
         if (
             still_time < 0
@@ -127,9 +132,9 @@ class ScanStill:
 
     def __init__(
         self,
-        window: float = 1.0,
+        window: float = DEFAULT_SCAN_STILL_WINDOW_SEC,
         max_shift: int = 12,
-        tol: float = 0.01,
+        tol: float = DEFAULT_SCAN_STILL_TOL_M,
         min_beams: int = 40,
         max_range: float = 3.0,
         fresh: float = 0.5,

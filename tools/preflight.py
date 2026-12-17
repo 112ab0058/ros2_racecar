@@ -20,6 +20,7 @@ import subprocess
 import sys
 from typing import Any
 
+# Ref: docs/REFERENCE.md#HW-USB (fixed by-id 0002 C30D, 0001 N10P, /dev/video0 C70)
 DEFAULT_DEVICES = (
     "/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0002-if00",
     "/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0001-if00",
@@ -39,6 +40,7 @@ def _default_user() -> str:
 
 def check_linger(user: str) -> dict[str, Any]:
     """Check whether systemd-logind linger is enabled for `user`."""
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-07 (prevent RemoveIPC from wiping /dev/shm)
     exe = shutil.which("loginctl")
     if not exe:
         return {"ok": False, "status": "unavailable", "user": user, "detail": "loginctl not found"}
@@ -67,6 +69,7 @@ def check_linger(user: str) -> dict[str, Any]:
 
 def check_wifi_power_save(sys_class_net: Path) -> dict[str, Any]:
     """Check Wi-Fi power_save state for wireless interfaces under `sys_class_net`."""
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-10 (Wi-Fi power_save causes >0.35 s teleop jitter)
     ifaces: list[str] = []
     if sys_class_net.is_dir():
         for entry in sorted(sys_class_net.iterdir()):

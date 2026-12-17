@@ -7,6 +7,10 @@ import io
 from PIL import Image as PilImage
 from sensor_msgs.msg import CompressedImage
 
+# Ref: docs/REFERENCE.md#ENV-CONFIG (640 px longest side fits 2048 VLM context budget)
+DEFAULT_MAX_IMAGE_SIZE_PX = 640
+DEFAULT_JPEG_QUALITY = 85
+
 
 @dataclass(frozen=True)
 class PreprocessedFrame:
@@ -26,8 +30,8 @@ def encode_jpeg_data_url(jpeg_bytes: bytes) -> str:
 
 def preprocess_image(
     msg: CompressedImage,
-    max_image_size: int = 640,
-    jpeg_quality: int = 85,
+    max_image_size: int = DEFAULT_MAX_IMAGE_SIZE_PX,
+    jpeg_quality: int = DEFAULT_JPEG_QUALITY,
 ) -> PreprocessedFrame:
     """Decode CompressedImage to RGB, downscale only if longest > max_image_size, encode JPEG."""
     raw_bytes = bytes(msg.data)

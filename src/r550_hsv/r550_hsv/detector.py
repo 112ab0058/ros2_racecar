@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image as PilImage
 from PIL import ImageDraw
 
+# Ref: docs/REFERENCE.md#HW-C70 (C70 1280x720 camera_matrix fx and cx)
 DEFAULT_FX = 822.81496
 DEFAULT_CX = 584.22601
 DEFAULT_PROCESSING_WIDTH = 320

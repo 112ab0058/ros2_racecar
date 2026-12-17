@@ -25,8 +25,23 @@ BLOCK_LOW_VOLTAGE = 'LOW_VOLTAGE'
 BLOCK_CMD_TIMEOUT = 'CMD_TIMEOUT'
 BLOCK_NON_FINITE = 'NON_FINITE'
 
+# Ref: docs/REFERENCE.md#HW-C30D (20 Hz control/feedback loop)
+DEFAULT_COMMAND_RATE_HZ = 20.0
+# Ref: docs/REFERENCE.md#HW-STEER (Safety Gate timeout & velocity/steering limits)
+DEFAULT_CMD_TIMEOUT_SEC = 0.3
 # Ref: docs/REFERENCE.md#HW-STEER (Safety Gate feedback timeout threshold)
 DEFAULT_FEEDBACK_TIMEOUT_SEC = 0.5
+DEFAULT_TELEOP_HEARTBEAT_TIMEOUT_SEC = 0.35
+DEFAULT_AUTO_HEARTBEAT_TIMEOUT_SEC = 0.5
+DEFAULT_MAX_VX_MPS = 0.3
+DEFAULT_MAX_REVERSE_VX_MPS = 0.15
+DEFAULT_MAX_WZ_RADPS = 1.0
+DEFAULT_MAX_ACCEL_MPS2 = 0.5
+# Ref: docs/REFERENCE.md#HW-STEER (minimum linear speed required before steering; no spot-turning)
+DEFAULT_MIN_STEER_VX_MPS = 0.02
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-06 (1201b firmware asymmetric Ackermann min turn radii)
+DEFAULT_MIN_TURN_RADIUS_LEFT_M = 0.315
+DEFAULT_MIN_TURN_RADIUS_RIGHT_M = 0.35
 # Ref: docs/PHYSICAL_DEFECTS.md#PHY-11 (E351S 3S2P LPF low-voltage trip & 0.2 V hysteresis)
 DEFAULT_MIN_BATTERY_VOLTAGE_V = 10.5
 DEFAULT_BATTERY_HYSTERESIS_V = 0.2
@@ -70,17 +85,17 @@ class SafetyGate:
         self,
         *,
         enable_commands: bool = False,
-        cmd_timeout: float = 0.3,
+        cmd_timeout: float = DEFAULT_CMD_TIMEOUT_SEC,
         feedback_timeout: float = DEFAULT_FEEDBACK_TIMEOUT_SEC,
-        teleop_heartbeat_timeout: float = 0.35,
-        auto_heartbeat_timeout: float = 0.5,
-        max_vx: float = 0.3,
-        max_reverse_vx: float = 0.15,
-        max_wz: float = 1.0,
-        max_accel: float = 0.5,
-        min_steer_vx: float = 0.02,
-        min_turn_radius_left: float = 0.315,
-        min_turn_radius_right: float = 0.35,
+        teleop_heartbeat_timeout: float = DEFAULT_TELEOP_HEARTBEAT_TIMEOUT_SEC,
+        auto_heartbeat_timeout: float = DEFAULT_AUTO_HEARTBEAT_TIMEOUT_SEC,
+        max_vx: float = DEFAULT_MAX_VX_MPS,
+        max_reverse_vx: float = DEFAULT_MAX_REVERSE_VX_MPS,
+        max_wz: float = DEFAULT_MAX_WZ_RADPS,
+        max_accel: float = DEFAULT_MAX_ACCEL_MPS2,
+        min_steer_vx: float = DEFAULT_MIN_STEER_VX_MPS,
+        min_turn_radius_left: float = DEFAULT_MIN_TURN_RADIUS_LEFT_M,
+        min_turn_radius_right: float = DEFAULT_MIN_TURN_RADIUS_RIGHT_M,
         straight_trim: float = 0.0,
         min_battery_voltage: float = DEFAULT_MIN_BATTERY_VOLTAGE_V,
         battery_hysteresis: float = DEFAULT_BATTERY_HYSTERESIS_V,

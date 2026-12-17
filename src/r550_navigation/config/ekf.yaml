@@ -8,7 +8,9 @@
 #   ax, ay, az
 # Fuses:
 #   - /odom: vx + vy (=0 Ackermann no-sideslip), strictly excludes wheel vyaw
+#     Ref: docs/PHYSICAL_DEFECTS.md#PHY-03 (exclude wheel vyaw due to Ackermann turning slip)
 #   - /imu/data: vyaw (ZUPT-corrected gyro z) only
+#     Ref: docs/PHYSICAL_DEFECTS.md#PHY-01 (ZUPT-corrected gyro z yaw rate)
 ekf_filter_node:
   ros__parameters:
     frequency: 30.0

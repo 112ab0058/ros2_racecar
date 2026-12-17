@@ -28,6 +28,8 @@ from r550_hsv.detector import (
 
 HSV_LIMIT = 255.0
 HUE_LIMIT = 180.0
+# Ref: docs/REFERENCE.md#HW-C70 (C70 native 1280x720 max width)
+MAX_PROCESSING_WIDTH = 1280
 
 
 def _color_parameter_defaults(color: str, threshold: HsvThreshold) -> dict[str, object]:
@@ -80,8 +82,8 @@ def _param_error(name: str, value: object) -> str | None:
             return f'{name} must be a boolean'
         return None
     if name == 'processing_width':
-        if isinstance(value, bool) or not isinstance(value, int) or not (80 <= value <= 1280):
-            return f'{name} must be an integer in [80, 1280]'
+        if isinstance(value, bool) or not isinstance(value, int) or not (80 <= value <= MAX_PROCESSING_WIDTH):
+            return f'{name} must be an integer in [80, {MAX_PROCESSING_WIDTH}]'
         return None
     if name == 'jpeg_quality':
         if isinstance(value, bool) or not isinstance(value, int) or not (10 <= value <= 100):

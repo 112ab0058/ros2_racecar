@@ -1,3 +1,4 @@
+# Ref: docs/REFERENCE.md#HW-C70 (C70 1280x720 camera intrinsics & distortion)
 image_width: 1280
 image_height: 720
 camera_name: c70

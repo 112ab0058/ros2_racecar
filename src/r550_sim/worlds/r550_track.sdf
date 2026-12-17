@@ -2,6 +2,7 @@
 <!--
   160 x 160 cm closed-loop corridor track for R550 simulation (SIMULATION ONLY).
   Outer wall inner faces at x/y = +/-0.80 m, central island 0.40 x 0.40 m -> 0.60 m lanes.
+  Ref: docs/REFERENCE.md#HW-TRACK (0.60 m corridor lane width)
   Suitable for both CCW and CW lap missions.
 -->
 <sdf version="1.10">

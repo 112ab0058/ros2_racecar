@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 
+# Ref: docs/REFERENCE.md#HW-N10P (N10P 108-byte dual-echo serial packet format)
 HEADER = b'\xa5\x5a'
 PACKET_SIZE = 108
 POINTS_PER_PACKET = 16
@@ -15,13 +16,18 @@ DATA_START = 7
 START_ANGLE_AT = 5
 END_ANGLE_AT = 105
 NO_RETURN = 0xFFFF
+# Ref: docs/REFERENCE.md#HW-USB (N10P 460800 8N1 read-only serial baud)
 BAUD_RATE = 460800
 
+# Ref: docs/REFERENCE.md#HW-N10P (480 bins = 0.75 deg/bin; range_min 0.1 m, range_max 25.0 m)
 DEFAULT_BINS = 480
 DEFAULT_RANGE_MIN_M = 0.1
 DEFAULT_RANGE_MAX_M = 25.0
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-05 (N10P constant +3.6 cm range bias)
 DEFAULT_RANGE_OFFSET_M = 0.036
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-02 (rear C30D stanchion & USB cable blind sectors)
 DEFAULT_MASK_SECTORS_DEG = '168:181,184:222'
+# Ref: docs/REFERENCE.md#HW-GEOM (laser_link extrinsics & chassis footprint bounds)
 DEFAULT_LASER_X_M = 0.13
 DEFAULT_LASER_Y_M = 0.0
 DEFAULT_FOOTPRINT_X_MIN_M = -0.031

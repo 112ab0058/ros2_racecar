@@ -1,6 +1,8 @@
 <?xml version="1.0"?>
 <!--
   WHEELTEC R550 mini akm URDF & static sensor TF tree (REP-103: +x forward, +y left, +z up).
+  Ref: docs/REFERENCE.md#HW-GEOM (chassis geometry, wheelbase 0.144 m, track 0.162 m, wheel r=0.035 m, sensor extrinsics)
+  Ref: docs/PHYSICAL_DEFECTS.md#PHY-15 (base_link at rear axle; chassis box centered at x=+0.1045 m)
 
   Origin convention:
     base_link = center of the rear axle at wheel-axle height (z = 0.035 m above ground).

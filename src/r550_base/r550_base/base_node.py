@@ -43,6 +43,16 @@ from .safety_gate import (
 from .zupt import GyroBias, ScanStill
 
 UNUSED_COVARIANCE = 1.0e6
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-03 (effective rolling circumference vx scale)
+DEFAULT_VX_SCALE = 1.035
+# Ref: docs/REFERENCE.md#HW-C30D (C30D angular feedback scale)
+DEFAULT_WZ_SCALE = 1.01
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-09 (ICM20948 gyro Z scale factor baseline)
+DEFAULT_GYRO_SCALE = 1.0032
+# Ref: docs/REFERENCE.md#HW-C30D (20 Hz feedback stream)
+DEFAULT_EXPECTED_RATE_HZ = 20.0
+# Ref: docs/REFERENCE.md#HW-STEER (low-battery warning above 10.5 V trip threshold)
+DEFAULT_LOW_BATTERY_WARN_V = 10.8
 
 BASE_PARAMETERS: tuple[tuple[str, Any], ...] = (
     ('port', DEFAULT_SERIAL_PORT),
@@ -53,11 +63,11 @@ BASE_PARAMETERS: tuple[tuple[str, Any], ...] = (
     ('battery_frame_id', 'base_link'),
     ('publish_tf', True),
     ('odom_max_gap', 0.5),
-    ('vx_scale', 1.035),
-    ('wz_scale', 1.01),
-    ('gyro_scale', 1.0032),
-    ('expected_rate', 20.0),
-    ('low_battery_warn_voltage', 10.8),
+    ('vx_scale', DEFAULT_VX_SCALE),
+    ('wz_scale', DEFAULT_WZ_SCALE),
+    ('gyro_scale', DEFAULT_GYRO_SCALE),
+    ('expected_rate', DEFAULT_EXPECTED_RATE_HZ),
+    ('low_battery_warn_voltage', DEFAULT_LOW_BATTERY_WARN_V),
     ('diagnostics_period', 1.0),
     ('odom_pose_covariance_xy', 0.01),
     ('odom_pose_covariance_yaw', 0.05),

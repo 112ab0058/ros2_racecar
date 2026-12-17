@@ -30,7 +30,7 @@ REAL_HARDWARE_NODE_BASENAMES = frozenset({
     'scan_node',
 })
 
-# C70 calibrated intrinsics at 1280x720 (reference baseline)
+# Ref: docs/REFERENCE.md#HW-C70 (C70 calibrated intrinsics at 1280x720 baseline)
 _C70_BASE_WIDTH = 1280.0
 _C70_BASE_HEIGHT = 720.0
 _C70_FX = 822.81496
