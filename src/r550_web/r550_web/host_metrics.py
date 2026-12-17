@@ -9,13 +9,14 @@ from pathlib import Path
 import threading
 import time
 from typing import Any
+import urllib.parse
 import urllib.request
 
 # Ref: docs/REFERENCE.md#ENV-CONFIG (default host metrics cache interval)
 DEFAULT_HOST_METRICS_INTERVAL_SEC = 2.0
 
-# Ref: docs/REFERENCE.md#ENV-CONFIG (default Ollama sidecar container endpoint)
-DEFAULT_OLLAMA_URL = "http://ollama:11434"
+# Ref: docs/REFERENCE.md#ENV-CONFIG (network_mode: host uses loopback for Ollama sidecar)
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
 # Ref: docs/REFERENCE.md#ENV-CONFIG (short HTTP timeout so offline Ollama never stalls monitor)
 OLLAMA_PS_TIMEOUT_SEC = 0.8
@@ -209,6 +210,35 @@ def fetch_ollama_ps(
         }
 
 
+def _normalize_ollama_url(raw: str) -> str:
+    """Normalize host:port or 0.0.0.0:port Ollama URLs to an http:// client endpoint."""
+    cleaned = raw.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if "://" not in cleaned:
+        cleaned = f"http://{cleaned}"
+    parts = urllib.parse.urlsplit(cleaned)
+    if parts.hostname == "0.0.0.0":
+        # Why: OLLAMA_HOST often uses 0.0.0.0:PORT to bind all interfaces;
+        # normalize to loopback so client HTTP probes connect reliably.
+        netloc = f"127.0.0.1:{parts.port}" if parts.port is not None else "127.0.0.1"
+        return urllib.parse.urlunsplit(
+            (parts.scheme, netloc, parts.path, parts.query, parts.fragment)
+        ).rstrip("/")
+    return cleaned
+
+
+def _resolve_ollama_url(explicit_url: str | None) -> str:
+    """Resolve Ollama base URL from explicit arg or R550_OLLAMA_URL / OLLAMA_BASE_URL / OLLAMA_HOST."""
+    if explicit_url is not None:
+        return _normalize_ollama_url(str(explicit_url))
+    for env_key in ("R550_OLLAMA_URL", "OLLAMA_BASE_URL", "OLLAMA_HOST"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return _normalize_ollama_url(env_val)
+    return DEFAULT_OLLAMA_URL
+
+
 class HostMetricsCollector:
     """Thread-safe host CPU, memory, swap, thermal, and Ollama residency collector."""
 
@@ -225,12 +255,7 @@ class HostMetricsCollector:
         self._proc_stat_path = proc_stat_path
         self._proc_meminfo_path = proc_meminfo_path
         self._thermal_dir = thermal_dir
-        resolved_ollama = (
-            ollama_url
-            if ollama_url is not None
-            else os.environ.get("R550_OLLAMA_URL") or os.environ.get("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_URL
-        )
-        self._ollama_url = str(resolved_ollama)
+        self._ollama_url = _resolve_ollama_url(ollama_url)
         self._min_interval_sec = max(0.1, float(min_interval_sec))
         self._ollama_fetcher = ollama_fetcher or fetch_ollama_ps
 

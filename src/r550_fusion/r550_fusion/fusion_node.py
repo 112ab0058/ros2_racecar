@@ -33,7 +33,9 @@ from r550_fusion.fusion_core import (
     fuse_detections,
 )
 
+# Ref: docs/REFERENCE.md#HW-N10P (N10P scans at 10 Hz / 0.1 s; 0.5 s = 5 missed scans timeout)
 DEFAULT_SCAN_TIMEOUT_SEC = 0.5
+# Ref: docs/REFERENCE.md#HW-GEOM (static/odom TF lookup timeout budget within 10 Hz fusion cycle)
 DEFAULT_TF_TIMEOUT_SEC = 0.05
 
 

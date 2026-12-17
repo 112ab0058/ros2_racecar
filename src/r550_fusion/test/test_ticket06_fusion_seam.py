@@ -299,6 +299,71 @@ def test_r550_fusion_refs_and_zero_avoid_terms() -> None:
     assert '# Ref: docs/REFERENCE.md#HW-TRACK' in core_text
     assert '# Ref: docs/REFERENCE.md#HW-TRACK' in yaml_text
 
+
+def test_foreground_margin_tie_breaks_nearby_clusters_by_azimuth_proximity() -> None:
+    """Clusters within min_z + foreground_margin_m tie-break by closest azimuth to det.azimuth_rad."""
+    intrinsics = _c70_intrinsics()
+    t_cam_from_laser = default_camera_from_laser_transform()
+    t_map_from_laser = Transform3D.identity()
+
+    # Cluster A: slightly closer (r=0.80 m) but off-axis at -0.14 rad in laser frame
+    cluster_a_laser = (0.80 * math.cos(-0.14), 0.80 * math.sin(-0.14), 0.0)
+    # Cluster B: slightly farther (r=0.85 m, within +0.10 m margin) and aligned at +0.10 rad
+    cluster_b_laser = (0.85 * math.cos(0.10), 0.85 * math.sin(0.10), 0.0)
+
+    u_b, az_b_cam = _project_laser_point_to_pixel_and_az(
+        cluster_b_laser, intrinsics, t_cam_from_laser
+    )
+
+    scan = _make_scan_from_points(
+        default_range=float('inf'),
+        point_ranges=[
+            (-0.155, -0.125, 0.80),
+            (0.085, 0.115, 0.85),
+        ],
+    )
+    det = Detection2D(
+        color='RED',
+        x_min=u_b - 15.0,
+        y_min=300.0,
+        x_max=u_b + 15.0,
+        y_max=440.0,
+        area=4200.0,
+        azimuth_rad=az_b_cam,
+    )
+
+    # With foreground_margin_m=0.10, both clusters are foreground; Cluster B wins by azimuth proximity.
+    fused_margin = fuse_detections(
+        detections=[det],
+        scan=scan,
+        intrinsics=intrinsics,
+        t_cam_from_laser=t_cam_from_laser,
+        t_map_from_laser=t_map_from_laser,
+        config=FusionConfig(azimuth_tolerance_rad=0.25, foreground_margin_m=0.10),
+    )
+    assert len(fused_margin) == 1 and fused_margin[0].has_3d_point is True
+    err_b = math.hypot(
+        fused_margin[0].map_point[0] - cluster_b_laser[0],
+        fused_margin[0].map_point[1] - cluster_b_laser[1],
+    )
+    assert err_b < 0.05
+
+    # With foreground_margin_m=0.0, strict min_z selects the closer Cluster A instead.
+    fused_strict = fuse_detections(
+        detections=[det],
+        scan=scan,
+        intrinsics=intrinsics,
+        t_cam_from_laser=t_cam_from_laser,
+        t_map_from_laser=t_map_from_laser,
+        config=FusionConfig(azimuth_tolerance_rad=0.25, foreground_margin_m=0.0),
+    )
+    assert len(fused_strict) == 1 and fused_strict[0].has_3d_point is True
+    err_a = math.hypot(
+        fused_strict[0].map_point[0] - cluster_a_laser[0],
+        fused_strict[0].map_point[1] - cluster_a_laser[1],
+    )
+    assert err_a < 0.05
+
     for path in PKG_ROOT.rglob('*'):
         if path.resolve() == Path(__file__).resolve():
             continue

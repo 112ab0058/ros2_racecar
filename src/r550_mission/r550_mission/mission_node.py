@@ -26,6 +26,10 @@ import tf2_ros
 
 from .rolling_goal import OccupancyGridSnapshot, Pose2D, RollingGoal
 from .state_machine import (
+    DEFAULT_CORNER_FORWARD_CLEARANCE_M,
+    DEFAULT_CORNER_SHARP_TURN_RAD,
+    DEFAULT_CORNER_SHORT_STALL_SEC,
+    DEFAULT_MAX_CORNER_MANEUVERS,
     NAV_ABORTED,
     NAV_ACTIVE,
     NAV_CANCELED,
@@ -95,17 +99,23 @@ class MissionNode(Node):
         nav_abort_retry_delay_s = float(
             self.declare_parameter('nav_abort_retry_delay_s', 0.75).value
         )
-        max_corner_maneuvers = int(self.declare_parameter('max_corner_maneuvers', 3).value)
-        if max_corner_maneuvers < 1:
-            raise ValueError('max_corner_maneuvers must be >= 1')
+        raw_max_corner = self.declare_parameter(
+            'max_corner_maneuvers', DEFAULT_MAX_CORNER_MANEUVERS
+        ).value
+        # Why: Python bool is a subclass of int; reject booleans explicitly.
+        if isinstance(raw_max_corner, bool) or int(raw_max_corner) < 1:
+            raise ValueError('max_corner_maneuvers must be an integer >= 1')
+        max_corner_maneuvers = int(raw_max_corner)
         corner_forward_clearance_m = float(
-            self.declare_parameter('corner_forward_clearance_m', 0.40).value
+            self.declare_parameter(
+                'corner_forward_clearance_m', DEFAULT_CORNER_FORWARD_CLEARANCE_M
+            ).value
         )
         corner_sharp_turn_rad = float(
-            self.declare_parameter('corner_sharp_turn_rad', 0.65).value
+            self.declare_parameter('corner_sharp_turn_rad', DEFAULT_CORNER_SHARP_TURN_RAD).value
         )
         corner_short_stall_sec = float(
-            self.declare_parameter('corner_short_stall_sec', 2.0).value
+            self.declare_parameter('corner_short_stall_sec', DEFAULT_CORNER_SHORT_STALL_SEC).value
         )
         self._reset_timeout_sec = float(
             self.declare_parameter('reset_service_timeout_sec', 1.0).value
@@ -291,10 +301,11 @@ class MissionNode(Node):
                             )
                         self.sm.update_config(max_consecutive_nav_aborts=int(p.value))
                     elif p.name == 'max_corner_maneuvers':
-                        if int(p.value) < 1:
+                        # Why: Python bool is a subclass of int; reject booleans explicitly.
+                        if isinstance(p.value, bool) or int(p.value) < 1:
                             return SetParametersResult(
                                 successful=False,
-                                reason='max_corner_maneuvers must be >= 1',
+                                reason='max_corner_maneuvers must be an integer >= 1',
                             )
                         self.sm.update_config(max_corner_maneuvers=int(p.value))
         except Exception as exc:

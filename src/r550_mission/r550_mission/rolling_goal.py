@@ -24,6 +24,7 @@ NARROW_CORRIDOR_THRESHOLD_M = 0.45
 NARROW_CORRIDOR_FLOOR_WIDTH_M = 0.38
 
 # Ref: docs/PHYSICAL_DEFECTS.md#PHY-02 (168-222 deg rear lidar blind spot: only known-free 0..49 cells)
+# Ref: docs/adr/0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md (bounded reverse distance & pre-orient)
 KNOWN_FREE_MAX_OCCUPANCY = 49
 CORNER_REVERSE_MIN_DIST_M = 0.18
 CORNER_REVERSE_MAX_DIST_M = 0.30
@@ -38,7 +39,7 @@ POCKET_MIN_LENGTH_M = 0.30
 POCKET_MAX_LENGTH_M = 0.90
 POCKET_MIN_WIDTH_M = 0.22
 
-# Spatial clustering radius (m) for deduplicating cross-lap PINK 3D observations in map frame.
+# Ref: docs/REFERENCE.md#HW-TRACK (spatial clustering radius for deduplicating cross-lap PINK 3D observations)
 PINK_CLUSTER_RADIUS_M = 0.25
 DIVIDER_SKIP_MAX_M = 0.14
 

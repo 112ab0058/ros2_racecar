@@ -369,7 +369,29 @@ def create_app(
                 },
             )
 
-        target_laps = int(body.get("target_laps", 2))
+        raw_laps = body.get("target_laps", 2)
+        # Why: Python bool is a subclass of int (isinstance(True, int) is True),
+        # so reject booleans explicitly before converting target_laps to int.
+        if isinstance(raw_laps, bool):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": "invalid_target_laps",
+                    "message": "target_laps must be an integer, not a boolean.",
+                },
+            )
+        try:
+            target_laps = int(raw_laps)
+        except (TypeError, ValueError):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": "invalid_target_laps",
+                    "message": "target_laps must be a valid integer.",
+                },
+            )
         direction = str(body.get("direction", "auto"))
         visual_events_enabled = bool(body.get("visual_events_enabled", False))
         strict_hold = bool(body.get("strict_hold", False))

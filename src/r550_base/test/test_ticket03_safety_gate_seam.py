@@ -289,3 +289,22 @@ def test_ticket03_traceability_why_comments_and_package_hygiene():
                 assert term not in content, f'Glossary _Avoid_ term {term!r} found in {path}'
             if path.suffix == '.py':
                 assert not forbidden_import_re.search(content), f'Forbidden import in {path}'
+
+
+def test_reset_estop_with_now_alone_still_checks_stored_feedback_timeout():
+    """Passing now=<timed_out> without last_feedback_time must still reject timed-out feedback."""
+    gate = SafetyGate(enable_commands=True, feedback_timeout=0.5)
+    gate.set_voltage(0.0, 12.0)
+    gate.update(1.0, last_feedback_time=1.0)
+    gate.trigger_estop('feedback lost')
+
+    ok_timed_out, msg = gate.reset_estop('now only', now=1.51)
+    assert ok_timed_out is False
+    assert 'feedback' in msg.lower()
+    assert gate.estop_latched is True
+    assert gate.mode == MODE_ESTOP
+
+    ok_boundary, _ = gate.reset_estop('now only boundary', now=1.50)
+    assert ok_boundary is True
+    assert gate.estop_latched is False
+    assert gate.mode == MODE_IDLE

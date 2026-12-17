@@ -411,9 +411,14 @@ def fuse_detections(
             results.append(_passthrough_detection(det))
             continue
 
-        # Why select min Z_c: a foreground obstacle (pillar/divider) always sits in
-        # front of the track boundary wall; picking min Z_c rejects background walls.
-        _, _, best = min(candidates, key=lambda item: (item[0], item[1]))
+        min_z = min(item[0] for item in candidates)
+        fg_cutoff = min_z + max(0.0, config.foreground_margin_m)
+        foreground = [item for item in candidates if item[0] <= fg_cutoff]
+        # Why filter by min_z + foreground_margin_m then pick closest azimuth:
+        # rejects background walls (> foreground_margin_m behind the closest return)
+        # while preferring the foreground cluster best aligned with the 2D detection
+        # when nearby foreground objects sit at similar depth; tie-break by win_z_min.
+        _, _, best = min(foreground, key=lambda item: (item[1], item[0]))
         map_xyz = t_map_from_laser.apply_point(best.centroid_laser)
         if not all(math.isfinite(v) for v in map_xyz):
             results.append(_passthrough_detection(det))

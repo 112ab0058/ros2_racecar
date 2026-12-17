@@ -252,10 +252,12 @@ class SafetyGate:
             return False, 'cannot reset ESTOP while low_voltage_tripped is active'
 
         eval_now = self.last_tick if now is None else float(now)
+        # Why: resolve last_feedback_time independently from now so passing now=<t>
+        # alone still checks self._last_feedback_time for feedback timeout.
         eval_fb = (
             self._last_feedback_time
-            if (now is None and last_feedback_time is None)
-            else last_feedback_time
+            if last_feedback_time is None
+            else float(last_feedback_time)
         )
         # Why: if feedback was previously established and then lost, hardware may be
         # disconnected or hung; allow cold-start reset before first feedback (eval_fb is None),

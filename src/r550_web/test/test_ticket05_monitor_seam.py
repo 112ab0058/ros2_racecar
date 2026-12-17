@@ -847,3 +847,65 @@ def test_r550_web_hygiene_refs_glossary_and_import_boundaries() -> None:
                     assert node.module.startswith(("r550_web", "r550_msgs")), (
                         f"Cross-package internal import {node.module} in {py_file}"
                     )
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for /code-review fixes
+# ---------------------------------------------------------------------------
+
+
+def test_ollama_url_default_and_env_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify DEFAULT_OLLAMA_URL and OLLAMA_HOST normalization (0.0.0.0 -> 127.0.0.1)."""
+    assert DEFAULT_OLLAMA_URL == "http://127.0.0.1:11434"
+
+    monkeypatch.delenv("R550_OLLAMA_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+
+    seen_urls: list[str] = []
+
+    def _capture(url: str) -> dict[str, Any]:
+        seen_urls.append(url)
+        return {"reachable": False, "models": [], "model_count": 0}
+
+    monkeypatch.setenv("OLLAMA_HOST", "0.0.0.0:11434")
+    c1 = HostMetricsCollector(
+        proc_stat_path=tmp_path / "no_stat",
+        proc_meminfo_path=tmp_path / "no_mem",
+        thermal_dir=tmp_path / "no_therm",
+        ollama_fetcher=_capture,
+    )
+    c1.collect(force=True)
+    assert seen_urls[-1] == "http://127.0.0.1:11434"
+
+    monkeypatch.setenv("OLLAMA_HOST", "127.0.0.1:11435")
+    c2 = HostMetricsCollector(
+        proc_stat_path=tmp_path / "no_stat",
+        proc_meminfo_path=tmp_path / "no_mem",
+        thermal_dir=tmp_path / "no_therm",
+        ollama_fetcher=_capture,
+    )
+    c2.collect(force=True)
+    assert seen_urls[-1] == "http://127.0.0.1:11435"
+
+
+def test_mission_arm_rejects_boolean_target_laps_with_400(tmp_path: Path) -> None:
+    """POST /api/mission/arm must reject bool target_laps (e.g. true) with 400."""
+    var_dir = tmp_path / "var"
+    ws_dir = tmp_path / "ws"
+    var_dir.mkdir(parents=True, exist_ok=True)
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    token = ensure_token(var_dir / "auth_token")
+    app = create_app(
+        token=token,
+        stack_manager=StackManager(ws_dir=ws_dir, var_dir=var_dir, user="r550"),
+        ros_bridge=_SharedRosBridge(),  # type: ignore[arg-type]
+        schema_registry=_DummySchemaRegistry(),  # type: ignore[arg-type]
+        cert_manager=CertManager(var_dir / "certs"),
+    )
+    client = TestClient(app)
+
+    resp = client.post(f"/api/mission/arm?k={token}", json={"target_laps": True})
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "invalid_target_laps"

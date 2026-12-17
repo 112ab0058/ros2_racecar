@@ -1,6 +1,7 @@
 // Read-only Telemetry Monitor (:9444) client.
 // Never sends control commands or console_token; strictly read-only observation.
 
+// Ref: docs/REFERENCE.md#HW-GEOM (rear-axle-origin 0.271 m x 0.190 m chassis footprint)
 const FOOTPRINT = [
   [-0.031, -0.095],
   [0.24, -0.095],
