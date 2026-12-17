@@ -95,6 +95,18 @@ class MissionNode(Node):
         nav_abort_retry_delay_s = float(
             self.declare_parameter('nav_abort_retry_delay_s', 0.75).value
         )
+        max_corner_maneuvers = int(self.declare_parameter('max_corner_maneuvers', 3).value)
+        if max_corner_maneuvers < 1:
+            raise ValueError('max_corner_maneuvers must be >= 1')
+        corner_forward_clearance_m = float(
+            self.declare_parameter('corner_forward_clearance_m', 0.40).value
+        )
+        corner_sharp_turn_rad = float(
+            self.declare_parameter('corner_sharp_turn_rad', 0.65).value
+        )
+        corner_short_stall_sec = float(
+            self.declare_parameter('corner_short_stall_sec', 2.0).value
+        )
         self._reset_timeout_sec = float(
             self.declare_parameter('reset_service_timeout_sec', 1.0).value
         )
@@ -118,6 +130,10 @@ class MissionNode(Node):
             nav_stall_timeout_sec=nav_stall_timeout_sec,
             max_consecutive_nav_aborts=max_consecutive_nav_aborts,
             nav_abort_retry_delay_s=nav_abort_retry_delay_s,
+            max_corner_maneuvers=max_corner_maneuvers,
+            corner_forward_clearance_m=corner_forward_clearance_m,
+            corner_sharp_turn_rad=corner_sharp_turn_rad,
+            corner_short_stall_sec=corner_short_stall_sec,
         )
         self.sm.update_config(
             target_laps=target_laps,
@@ -274,6 +290,13 @@ class MissionNode(Node):
                                 reason='max_consecutive_nav_aborts must be >= 1',
                             )
                         self.sm.update_config(max_consecutive_nav_aborts=int(p.value))
+                    elif p.name == 'max_corner_maneuvers':
+                        if int(p.value) < 1:
+                            return SetParametersResult(
+                                successful=False,
+                                reason='max_corner_maneuvers must be >= 1',
+                            )
+                        self.sm.update_config(max_corner_maneuvers=int(p.value))
         except Exception as exc:
             return SetParametersResult(successful=False, reason=str(exc))
         return SetParametersResult(successful=True)

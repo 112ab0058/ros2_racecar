@@ -31,3 +31,9 @@ fields:
   - name: visual_events_enabled
     label: "啟用視覺事件狀態"
     type: boolean
+  - name: max_corner_maneuvers
+    label: "彎道倒車調向最大次數"
+    type: number
+    min: 1
+    max: 10
+    step: 1

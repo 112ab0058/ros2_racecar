@@ -17,6 +17,18 @@ VISUAL_RED_RIGHT = 'PASS_RED_RIGHT'
 VISUAL_GREEN_LEFT = 'PASS_GREEN_LEFT'
 VISUAL_PARK_PINK = 'PARK_PINK'
 
+# Ref: docs/REFERENCE.md#HW-TRACK (0.38-0.39 m narrow lane compatibility; 0.13 m half-width floor)
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-08 (adaptive wall margin floor for narrow black-foam lanes)
+CHASSIS_HALF_WIDTH_FLOOR_M = 0.13
+NARROW_CORRIDOR_THRESHOLD_M = 0.45
+NARROW_CORRIDOR_FLOOR_WIDTH_M = 0.38
+
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-02 (168-222 deg rear lidar blind spot: only known-free 0..49 cells)
+KNOWN_FREE_MAX_OCCUPANCY = 49
+CORNER_REVERSE_MIN_DIST_M = 0.18
+CORNER_REVERSE_MAX_DIST_M = 0.30
+CORNER_PRE_ORIENT_RAD = 0.35
+
 
 def wrap_angle(angle: float) -> float:
     """Wrap angle in radians to (-pi, pi]."""
@@ -481,6 +493,185 @@ def _apply_visual_offset(
     return base_goal
 
 
+def compute_effective_wall_margin_m(
+    grid: OccupancyGridSnapshot,
+    pose: Pose2D,
+    wall_margin_m: float,
+    *,
+    occupied_threshold: int = 50,
+) -> float:
+    """Smoothly relax wall_margin_m down to CHASSIS_HALF_WIDTH_FLOOR_M in <0.45 m narrow lanes."""
+    floor_m = min(float(wall_margin_m), CHASSIS_HALF_WIDTH_FLOOR_M)
+    if wall_margin_m <= floor_m:
+        return float(wall_margin_m)
+    corridor_width = estimate_local_corridor_width_m(
+        grid, pose, occupied_threshold=occupied_threshold
+    )
+    if not math.isfinite(corridor_width) or corridor_width >= NARROW_CORRIDOR_THRESHOLD_M:
+        return float(wall_margin_m)
+    if corridor_width <= NARROW_CORRIDOR_FLOOR_WIDTH_M:
+        return floor_m
+    alpha = (corridor_width - NARROW_CORRIDOR_FLOOR_WIDTH_M) / (
+        NARROW_CORRIDOR_THRESHOLD_M - NARROW_CORRIDOR_FLOOR_WIDTH_M
+    )
+    return floor_m + alpha * (float(wall_margin_m) - floor_m)
+
+
+def estimate_local_corridor_width_m(
+    grid: OccupancyGridSnapshot,
+    pose: Pose2D,
+    *,
+    occupied_threshold: int = 50,
+) -> float:
+    """Estimate local corridor width (m) perpendicular to heading at pose and just ahead."""
+    fwd_free = _cast_free_distance_m(
+        grid, pose.x, pose.y, pose.yaw, max_dist_m=0.80, occupied_threshold=occupied_threshold
+    )
+    probe_dists = [0.0]
+    if fwd_free > 0.35:
+        probe_dists.append(min(0.25, fwd_free - 0.15))
+
+    left_angle = pose.yaw + math.pi / 2.0
+    right_angle = pose.yaw - math.pi / 2.0
+    cos_y = math.cos(pose.yaw)
+    sin_y = math.sin(pose.yaw)
+
+    min_width = float('inf')
+    for d in probe_dists:
+        px = pose.x + d * cos_y
+        py = pose.y + d * sin_y
+        col, row = grid.world_to_cell(px, py)
+        if not grid.in_bounds(col, row) or int(grid.data[row, col]) >= occupied_threshold:
+            continue
+        left_d = _cast_free_distance_m(
+            grid, px, py, left_angle, max_dist_m=1.0, occupied_threshold=occupied_threshold
+        )
+        right_d = _cast_free_distance_m(
+            grid, px, py, right_angle, max_dist_m=1.0, occupied_threshold=occupied_threshold
+        )
+        min_width = min(min_width, left_d + right_d)
+    return min_width
+
+
+def forward_clearance_m(
+    grid: OccupancyGridSnapshot,
+    pose: Pose2D,
+    *,
+    max_dist_m: float = 1.0,
+    occupied_threshold: int = 50,
+) -> float:
+    """Return free distance directly ahead of pose along its heading."""
+    return _cast_free_distance_m(
+        grid, pose.x, pose.y, pose.yaw, max_dist_m=max_dist_m, occupied_threshold=occupied_threshold
+    )
+
+
+def _is_known_free_cell(grid: OccupancyGridSnapshot, col: int, row: int) -> bool:
+    if not grid.in_bounds(col, row):
+        return False
+    val = int(grid.data[row, col])
+    # Why: strictly require 0..49 so -1 unknown cells (rear lidar blind spot) are never entered.
+    return 0 <= val <= KNOWN_FREE_MAX_OCCUPANCY
+
+
+def _is_known_free_disk(
+    grid: OccupancyGridSnapshot, x: float, y: float, radius_m: float
+) -> bool:
+    cell_r = int(math.ceil(radius_m / grid.resolution))
+    col0, row0 = grid.world_to_cell(x, y)
+    for dr in range(-cell_r, cell_r + 1):
+        for dc in range(-cell_r, cell_r + 1):
+            c = col0 + dc
+            r = row0 + dr
+            wx, wy = grid.cell_to_world(c, r)
+            if math.hypot(wx - x, wy - y) <= radius_m + 0.5 * grid.resolution:
+                if not _is_known_free_cell(grid, c, r):
+                    return False
+    return True
+
+
+def _is_known_free_segment(
+    grid: OccupancyGridSnapshot, x0: float, y0: float, x1: float, y1: float
+) -> bool:
+    dist = math.hypot(x1 - x0, y1 - y0)
+    steps = max(2, int(math.ceil(dist / max(0.01, 0.5 * grid.resolution))))
+    for i in range(steps + 1):
+        t = i / float(steps)
+        px = x0 + t * (x1 - x0)
+        py = y0 + t * (y1 - y0)
+        c, r = grid.world_to_cell(px, py)
+        if not _is_known_free_cell(grid, c, r):
+            return False
+    return True
+
+
+def compute_corner_reverse_pose(
+    grid: OccupancyGridSnapshot,
+    pose: Pose2D,
+    *,
+    turn_sign: float = 1.0,
+    min_dist_m: float = CORNER_REVERSE_MIN_DIST_M,
+    max_dist_m: float = CORNER_REVERSE_MAX_DIST_M,
+    pre_orient_rad: float = CORNER_PRE_ORIENT_RAD,
+    occupied_threshold: int = 50,
+) -> RollingGoal | None:
+    """Compute a known-free (0..49) rear staging pose 0.18-0.30 m behind the robot.
+
+    Pre-orients the target yaw toward turn_sign (+1 left/CCW, -1 right/CW) while
+    strictly rejecting any -1 unknown or >=50 occupied cells to protect the rear blind spot.
+    """
+    if min_dist_m <= 0.0 or max_dist_m < min_dist_m:
+        raise ValueError('Invalid reverse distance bounds')
+    sign = 1.0 if turn_sign >= 0.0 else -1.0
+
+    occupied = grid.data >= occupied_threshold
+    wall_dist = compute_wall_distance_m(occupied, grid.resolution, max_radius_m=0.50)
+
+    mid_dist = 0.5 * (min_dist_m + max_dist_m)
+    cand_dists = (
+        mid_dist,
+        max(min_dist_m, mid_dist - 0.03),
+        min(max_dist_m, mid_dist + 0.03),
+        min_dist_m,
+        max_dist_m,
+    )
+    # When reversing to turn left (+sign), swinging rear slightly right (-sign) helps pre-orient nose left.
+    angle_offsets = (
+        -sign * 0.18,
+        0.0,
+        -sign * 0.32,
+        sign * 0.15,
+    )
+
+    best_score = -float('inf')
+    best_goal: RollingGoal | None = None
+    for d in cand_dists:
+        for offset in angle_offsets:
+            back_angle = pose.yaw + math.pi + offset
+            cx = pose.x + d * math.cos(back_angle)
+            cy = pose.y + d * math.sin(back_angle)
+            actual_dist = math.hypot(cx - pose.x, cy - pose.y)
+            if not (min_dist_m - 1e-6 <= actual_dist <= max_dist_m + 1e-6):
+                continue
+            if not _is_known_free_segment(grid, pose.x, pose.y, cx, cy):
+                continue
+            if not _is_known_free_disk(grid, cx, cy, CHASSIS_HALF_WIDTH_FLOOR_M):
+                continue
+            col, row = grid.world_to_cell(cx, cy)
+            wd = float(wall_dist[row, col])
+            score = min(wd, 0.35) - 0.25 * abs(actual_dist - mid_dist) - 0.10 * abs(offset)
+            if score > best_score:
+                best_score = score
+                best_goal = RollingGoal(
+                    x=cx,
+                    y=cy,
+                    yaw=wrap_angle(pose.yaw + sign * abs(pre_orient_rad)),
+                    clearance_m=wd,
+                    path_length_m=actual_dist,
+                )
+    return best_goal
+
+
 def compute_rolling_goal(
     grid: OccupancyGridSnapshot,
     pose: Pose2D,
@@ -495,9 +686,12 @@ def compute_rolling_goal(
     resolved_dir = detect_open_direction(
         grid, pose, requested=direction, occupied_threshold=occupied_threshold
     )
+    effective_margin_m = compute_effective_wall_margin_m(
+        grid, pose, wall_margin_m, occupied_threshold=occupied_threshold
+    )
     occupied = grid.data >= occupied_threshold
     wall_dist = compute_wall_distance_m(
-        occupied, grid.resolution, max_radius_m=max(0.60, wall_margin_m + 0.30)
+        occupied, grid.resolution, max_radius_m=max(0.60, effective_margin_m + 0.30)
     )
     unknown = grid.data < 0
     # Treat contiguous unknown blocks (>=5 of 3x3 cells) as boundaries, ignoring 1-cell lidar ray speckles
@@ -522,7 +716,7 @@ def compute_rolling_goal(
         seed,
         wall_dist,
         occupied,
-        wall_margin_m=wall_margin_m,
+        wall_margin_m=effective_margin_m,
         max_path_m=max(lookahead_m * 1.8, lookahead_m + 0.6),
     )
 
@@ -531,7 +725,7 @@ def compute_rolling_goal(
         for cell, plen in path_len.items()
         if plen > 0.05
         and grid.data[cell[1], cell[0]] >= 0
-        and float(wall_dist[cell[1], cell[0]]) >= wall_margin_m
+        and float(wall_dist[cell[1], cell[0]]) >= effective_margin_m
     ]
     if not reachable_safe:
         return None
@@ -583,6 +777,6 @@ def compute_rolling_goal(
 
     if visual_offset is not None:
         return _apply_visual_offset(
-            grid, pose, base_goal, visual_offset, reachable_safe, wall_dist, wall_margin_m
+            grid, pose, base_goal, visual_offset, reachable_safe, wall_dist, effective_margin_m
         )
     return base_goal

@@ -17,8 +17,10 @@ from .rolling_goal import (
     Pose2D,
     RollingGoal,
     VisualTarget,
+    compute_corner_reverse_pose,
     compute_rolling_goal,
     detect_open_direction,
+    forward_clearance_m,
     wrap_angle,
 )
 
@@ -34,7 +36,15 @@ INNER_CRUISE_LAP = 'CRUISE_LAP'
 INNER_PASS_RED_RIGHT = 'PASS_RED_RIGHT'
 INNER_PASS_GREEN_LEFT = 'PASS_GREEN_LEFT'
 INNER_PARK_PINK = 'PARK_PINK'
+INNER_CORNER_MANEUVER = 'CORNER_MANEUVER'
 INNER_FINISH_STOP = 'FINISH_STOP'
+
+# Ref: docs/REFERENCE.md#HW-STEER (min turn radius 0.315-0.36 m: <0.40 m forward clearance blocks single-arc turn)
+CORNER_TIGHT_FORWARD_CLEARANCE_M = 0.40
+CORNER_SHARP_TURN_RAD = 0.65
+CORNER_SHORT_STALL_SEC = 2.0
+CORNER_REACH_TOLERANCE_M = 0.08
+DEFAULT_MAX_CORNER_MANEUVERS = 3
 
 NAV_IDLE = 'IDLE'
 NAV_ACTIVE = 'ACTIVE'
@@ -109,6 +119,11 @@ class MissionStateMachine:
         nav_stall_timeout_sec: float = 8.0,
         max_consecutive_nav_aborts: int = 8,
         nav_abort_retry_delay_s: float = 0.75,
+        max_corner_maneuvers: int = DEFAULT_MAX_CORNER_MANEUVERS,
+        corner_forward_clearance_m: float = CORNER_TIGHT_FORWARD_CLEARANCE_M,
+        corner_sharp_turn_rad: float = CORNER_SHARP_TURN_RAD,
+        corner_short_stall_sec: float = CORNER_SHORT_STALL_SEC,
+        corner_reach_tolerance_m: float = CORNER_REACH_TOLERANCE_M,
     ) -> None:
         self.lookahead_dist_m = float(lookahead_dist_m)
         self.wall_margin_m = float(wall_margin_m)
@@ -126,6 +141,11 @@ class MissionStateMachine:
         self.nav_stall_timeout_sec = float(nav_stall_timeout_sec)
         self.max_consecutive_nav_aborts = max(1, int(max_consecutive_nav_aborts))
         self.nav_abort_retry_delay_s = max(0.0, float(nav_abort_retry_delay_s))
+        self.max_corner_maneuvers = max(1, int(max_corner_maneuvers))
+        self.corner_forward_clearance_m = float(corner_forward_clearance_m)
+        self.corner_sharp_turn_rad = float(corner_sharp_turn_rad)
+        self.corner_short_stall_sec = float(corner_short_stall_sec)
+        self.corner_reach_tolerance_m = float(corner_reach_tolerance_m)
 
         self.outer_mode = OUTER_IDLE
         self.inner_state = INNER_NONE
@@ -156,6 +176,10 @@ class MissionStateMachine:
         self._last_progress_time: float | None = None
         self._consecutive_nav_aborts = 0
         self._abort_retry_at: float | None = None
+        self._corner_attempts = 0
+        self._corner_prev_inner_state: str | None = None
+        self._corner_goal: RollingGoal | None = None
+        self._corner_entry_pose: Pose2D | None = None
 
     def update_config(
         self,
@@ -166,6 +190,7 @@ class MissionStateMachine:
         wall_margin_m: float | None = None,
         visual_events_enabled: bool | None = None,
         max_consecutive_nav_aborts: int | None = None,
+        max_corner_maneuvers: int | None = None,
     ) -> None:
         """Update tunable mission parameters from ROS Parameter Service."""
         if target_laps is not None:
@@ -185,6 +210,13 @@ class MissionStateMachine:
             self.visual_events_enabled = bool(visual_events_enabled)
         if max_consecutive_nav_aborts is not None and int(max_consecutive_nav_aborts) >= 1:
             self.max_consecutive_nav_aborts = int(max_consecutive_nav_aborts)
+        if (
+            max_corner_maneuvers is not None
+            and isinstance(max_corner_maneuvers, int)
+            and not isinstance(max_corner_maneuvers, bool)
+            and max_corner_maneuvers >= 1
+        ):
+            self.max_corner_maneuvers = int(max_corner_maneuvers)
 
     def set_mode(
         self,
@@ -383,6 +415,92 @@ class MissionStateMachine:
             self._complete_mission()
             return self._output(cancel_nav_goal=True)
 
+        # CORNER_MANEUVER: reverse to known-free staging pose, then restore previous inner_state
+        if self.inner_state == INNER_CORNER_MANEUVER:
+            if pose is not None and (
+                nav_state == NAV_SUCCEEDED
+                or (
+                    self._corner_goal is not None
+                    and math.hypot(pose.x - self._corner_goal.x, pose.y - self._corner_goal.y)
+                    <= self.corner_reach_tolerance_m
+                )
+            ):
+                restored = self._corner_prev_inner_state or INNER_CRUISE_LAP
+                self.inner_state = restored
+                self._corner_prev_inner_state = None
+                self._corner_goal = None
+                self._active_goal = None
+                self._consecutive_nav_aborts = 0
+                self._abort_retry_at = None
+                self._last_progress_pose = pose
+                self._last_progress_time = now
+                if grid is not None:
+                    goal = self._maybe_refresh_goal(now, grid, pose, NAV_IDLE, force=True)
+                    return self._output(goal_to_send=goal, cancel_nav_goal=cancel_goal)
+                return self._output(cancel_nav_goal=cancel_goal)
+
+            if pose is not None and self._is_nav_stalled(now, pose, nav_state=nav_state):
+                self._latch_estop('CORNER_TRAPPED')
+                return self._output(cancel_nav_goal=True)
+
+            if nav_state == NAV_ABORTED:
+                if self._abort_retry_at is not None and now < self._abort_retry_at:
+                    return self._output(cancel_nav_goal=cancel_goal)
+                self._consecutive_nav_aborts += 1
+                if self._consecutive_nav_aborts >= self.max_consecutive_nav_aborts:
+                    self._latch_estop('CORNER_TRAPPED')
+                    return self._output(cancel_nav_goal=True)
+                self._abort_retry_at = (
+                    now + self.nav_abort_retry_delay_s
+                    if self.nav_abort_retry_delay_s > 0.0
+                    else None
+                )
+                if self._corner_goal is not None:
+                    self._active_goal = self._corner_goal
+                    self._last_goal_sent_time = now
+                    return self._output(goal_to_send=self._corner_goal, cancel_nav_goal=cancel_goal)
+            return self._output(cancel_nav_goal=cancel_goal)
+
+        # Reset corner maneuver counter once robot has clearly driven away from the corner
+        if (
+            pose is not None
+            and self._corner_entry_pose is not None
+            and math.hypot(pose.x - self._corner_entry_pose.x, pose.y - self._corner_entry_pose.y)
+            >= 0.60
+        ):
+            self._corner_attempts = 0
+            self._corner_entry_pose = None
+
+        # Trigger CORNER_MANEUVER on tight forward clearance + sharp turn & [NAV_ABORTED or short stall]
+        if (
+            pose is not None
+            and grid is not None
+            and self.inner_state
+            in (INNER_CRUISE_LAP, INNER_PASS_RED_RIGHT, INNER_PASS_GREEN_LEFT, INNER_PARK_PINK)
+            and (
+                nav_state == NAV_ABORTED
+                or self._is_short_stalled(now, pose, nav_state=nav_state)
+            )
+            and self._is_tight_corner(grid, pose)
+        ):
+            self._corner_attempts += 1
+            self._corner_entry_pose = pose
+            turn_sign = self._infer_corner_turn_sign(grid, pose)
+            rear_goal = compute_corner_reverse_pose(grid, pose, turn_sign=turn_sign)
+            if self._corner_attempts > self.max_corner_maneuvers or rear_goal is None:
+                self._latch_estop('CORNER_TRAPPED')
+                return self._output(cancel_nav_goal=True)
+            self._corner_prev_inner_state = self.inner_state
+            self.inner_state = INNER_CORNER_MANEUVER
+            self._corner_goal = rear_goal
+            self._active_goal = rear_goal
+            self._last_goal_sent_time = now
+            self._consecutive_nav_aborts = 0
+            self._abort_retry_at = None
+            self._last_progress_pose = pose
+            self._last_progress_time = now
+            return self._output(goal_to_send=rear_goal, cancel_nav_goal=False)
+
         if pose is not None and self._is_nav_stalled(now, pose, nav_state=nav_state):
             self._latch_estop('NAV_STALL')
             return self._output(cancel_nav_goal=True)
@@ -522,6 +640,10 @@ class MissionStateMachine:
         self._visual_last_seen = None
         self._consecutive_nav_aborts = 0
         self._abort_retry_at = None
+        self._corner_attempts = 0
+        self._corner_prev_inner_state = None
+        self._corner_goal = None
+        self._corner_entry_pose = None
 
     def _latch_estop(self, reason: str) -> None:
         self.outer_mode = OUTER_ESTOP
@@ -566,6 +688,65 @@ class MissionStateMachine:
         if self._active_goal is None:
             return False
         return (now - self._last_progress_time) > self.nav_stall_timeout_sec
+
+    def _is_short_stalled(self, now: float, pose: Pose2D, *, nav_state: str = NAV_ACTIVE) -> bool:
+        if self._last_progress_pose is None or self._last_progress_time is None:
+            return False
+        moved = math.hypot(
+            pose.x - self._last_progress_pose.x, pose.y - self._last_progress_pose.y
+        )
+        turned = abs(wrap_angle(pose.yaw - self._last_progress_pose.yaw))
+        if moved >= 0.03 or turned >= 0.05:
+            return False
+        if self._active_goal is None or nav_state != NAV_ACTIVE:
+            return False
+        return (now - self._last_progress_time) >= self.corner_short_stall_sec
+
+    def _is_tight_corner(self, grid: OccupancyGridSnapshot, pose: Pose2D) -> bool:
+        fwd = forward_clearance_m(grid, pose, max_dist_m=1.0)
+        if fwd >= self.corner_forward_clearance_m:
+            return False
+        candidate = self._compute_goal(grid, pose, self._visual_target)
+        for g in (candidate, self._active_goal):
+            if g is not None:
+                yaw_diff = abs(wrap_angle(g.yaw - pose.yaw))
+                bearing_diff = abs(
+                    wrap_angle(math.atan2(g.y - pose.y, g.x - pose.x) - pose.yaw)
+                )
+                if max(yaw_diff, bearing_diff) >= self.corner_sharp_turn_rad:
+                    return True
+        if candidate is None:
+            # Why: if forward is blocked and no forward rolling goal exists, check if a side corridor is open.
+            left_d = forward_clearance_m(
+                grid, Pose2D(pose.x, pose.y, wrap_angle(pose.yaw + math.pi / 2.0)), max_dist_m=0.8
+            )
+            right_d = forward_clearance_m(
+                grid, Pose2D(pose.x, pose.y, wrap_angle(pose.yaw - math.pi / 2.0)), max_dist_m=0.8
+            )
+            return max(left_d, right_d) >= 0.30
+        return False
+
+    def _infer_corner_turn_sign(self, grid: OccupancyGridSnapshot, pose: Pose2D) -> float:
+        candidate = self._compute_goal(grid, pose, self._visual_target)
+        for g in (candidate, self._active_goal):
+            if g is not None:
+                dyaw = wrap_angle(g.yaw - pose.yaw)
+                if abs(dyaw) >= 0.15:
+                    return 1.0 if dyaw > 0.0 else -1.0
+                dbearing = wrap_angle(math.atan2(g.y - pose.y, g.x - pose.x) - pose.yaw)
+                if abs(dbearing) >= 0.15:
+                    return 1.0 if dbearing > 0.0 else -1.0
+        if self.resolved_direction == 'ccw':
+            return 1.0
+        if self.resolved_direction == 'cw':
+            return -1.0
+        left_d = forward_clearance_m(
+            grid, Pose2D(pose.x, pose.y, wrap_angle(pose.yaw + math.pi / 2.0)), max_dist_m=1.0
+        )
+        right_d = forward_clearance_m(
+            grid, Pose2D(pose.x, pose.y, wrap_angle(pose.yaw - math.pi / 2.0)), max_dist_m=1.0
+        )
+        return 1.0 if left_d >= right_d else -1.0
 
     def _update_lap_progress(self, pose: Pose2D) -> bool:
         if self.start_gate is None:
