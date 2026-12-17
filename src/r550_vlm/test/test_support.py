@@ -145,7 +145,7 @@ class FakeOpenAIServer:
                         'id': 'chatcmpl-test',
                         'object': 'chat.completion',
                         'created': int(time.time()),
-                        'model': payload.get('model', 'qwen3-vl:2b-instruct-q8_0'),
+                        'model': payload.get('model', 'qwen3.5:0.8b'),
                         'choices': [
                             {
                                 'index': 0,

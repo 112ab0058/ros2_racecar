@@ -191,7 +191,7 @@ def test_unpause_emits_vlm_result_with_resized_image_and_live_params() -> None:
         assert res.response_text == '前方為直道。'
         assert res.latency_sec > 0.0
         assert res.language == 'Chinese - Traditional Chinese'
-        assert res.model == 'qwen3-vl:2b-instruct-q8_0'
+        assert res.model == 'qwen3.5:0.8b'
 
         decoded = PilImage.open(io.BytesIO(bytes(res.image.data)))
         assert decoded.format == 'JPEG'
@@ -300,7 +300,7 @@ def test_unload_model_pauses_before_sending_keep_alive_zero() -> None:
         assert harness.vlm_node.get_parameter('paused').value is True
         assert paused_at_unload_call == [True]
         assert server.unload_requests == [
-            {'model': 'qwen3-vl:2b-instruct-q8_0', 'keep_alive': 0}
+            {'model': 'qwen3.5:0.8b', 'keep_alive': 0}
         ]
 
         # Confirm subsequent frames do NOT reload the model
@@ -313,7 +313,7 @@ def test_unload_model_pauses_before_sending_keep_alive_zero() -> None:
         server.stop()
 
 
-def test_offline_backend_does_not_publish_failed_vlm_result_and_unload_stays_paused() -> None:
+def test_offline_backend_publishes_failed_vlm_result_and_unload_stays_paused() -> None:
     closed_port = find_free_port()
     server = FakeOpenAIServer()
     server.port = closed_port  # never started -> connection refused
@@ -322,10 +322,12 @@ def test_offline_backend_does_not_publish_failed_vlm_result_and_unload_stays_pau
         assert _set_node_params(harness.client_node, '/r550_vlm', [('paused', False)])
         harness.pub.publish(_make_image_msg(640, 480, sec=501))
 
-        # Wait past several timer/connection attempts: zero failed VlmResult published
-        res = harness.wait_for_stamp(501, timeout_sec=0.8)
-        assert res is None
-        assert len(harness.results) == 0
+        # Offline backend must publish VlmResult(success=False) with concise error_message
+        res = harness.wait_for_stamp(501, timeout_sec=1.5)
+        assert res is not None
+        assert res.success is False
+        assert res.error_message != ''
+        assert res.response_text == ''
 
         # Unload against offline Ollama pauses node and returns clear message without crashing
         cli = harness.client_node.create_client(Trigger, '/vlm/unload_model')

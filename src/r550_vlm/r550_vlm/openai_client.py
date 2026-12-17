@@ -1,6 +1,7 @@
 """OpenAI-compatible /v1/chat/completions client and Ollama keep_alive=0 unload helper."""
 
 import json
+from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -11,7 +12,19 @@ from r550_vlm.preprocessing import encode_jpeg_data_url
 
 DEFAULT_API_BASE_URL = 'http://127.0.0.1:11434/v1'
 DEFAULT_API_KEY = 'ollama'
-DEFAULT_MODEL = 'qwen3-vl:2b-instruct-q8_0'
+# Ref: docs/REFERENCE.md#ENV-CONFIG (lightweight VLM verified on Orin Nano unified memory)
+DEFAULT_MODEL = 'qwen3.5:0.8b'
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-12 (Orin Nano cold-load takes ~133s)
+ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 180.0
+
+
+def _build_extra_body(model: str) -> dict[str, str] | None:
+    """Return extra_body disabling thinking mode for qwen3.5* models, else None."""
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13
+    # Why: qwen3.5* defaults to thinking mode and exhausts max_tokens=128 before emitting content.
+    if model.strip().lower().startswith('qwen3.5'):
+        return {'reasoning_effort': 'none'}
+    return None
 
 
 def build_ollama_generate_url(api_base_url: str) -> str:
@@ -55,7 +68,7 @@ class OpenAIVLMClient:
         self,
         base_url: str = DEFAULT_API_BASE_URL,
         api_key: str = DEFAULT_API_KEY,
-        timeout: float = 30.0,
+        timeout: float = ORIN_VLM_COLD_LOAD_TIMEOUT_SEC,
     ) -> None:
         self._base_url = base_url
         self._api_key = api_key
@@ -100,11 +113,11 @@ class OpenAIVLMClient:
                 raise ValueError('Either jpeg_bytes or data_url must be provided')
             data_url = encode_jpeg_data_url(jpeg_bytes)
 
-        response = self._client.chat.completions.create(
-            model=model,
-            max_tokens=max_tokens,
-            timeout=timeout if timeout is not None else self._timeout,
-            messages=[
+        request_kwargs: dict[str, Any] = {
+            'model': model,
+            'max_tokens': max_tokens,
+            'timeout': timeout if timeout is not None else self._timeout,
+            'messages': [
                 {'role': 'system', 'content': system_prompt},
                 {
                     'role': 'user',
@@ -114,13 +127,22 @@ class OpenAIVLMClient:
                     ],
                 },
             ],
-        )
+        }
+        extra_body = _build_extra_body(model)
+        if extra_body is not None:
+            request_kwargs['extra_body'] = extra_body
+
+        response = self._client.chat.completions.create(**request_kwargs)
 
         if not getattr(response, 'choices', None):
             raise ValueError('OpenAI response contained no choices')
         content = getattr(response.choices[0].message, 'content', None)
         if not isinstance(content, str):
             raise ValueError('OpenAI response choice content is not a string')
+        # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13
+        # Why: treat empty/whitespace content as an explicit error rather than silent success.
+        if not content.strip():
+            raise ValueError('OpenAI response choice content is empty')
         return content
 
 
@@ -134,7 +156,7 @@ def infer_image(
     api_key: str = DEFAULT_API_KEY,
     model: str = DEFAULT_MODEL,
     max_tokens: int = 128,
-    timeout_sec: float = 30.0,
+    timeout_sec: float = ORIN_VLM_COLD_LOAD_TIMEOUT_SEC,
 ) -> str:
     """Stateless helper sending a single vision-language chat completion request."""
     client = OpenAIVLMClient(

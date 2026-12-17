@@ -26,11 +26,46 @@ from r550_vlm.openai_client import (
     DEFAULT_API_KEY,
     DEFAULT_MODEL,
     OpenAIVLMClient,
+    ORIN_VLM_COLD_LOAD_TIMEOUT_SEC,
     unload_model,
 )
 from r550_vlm.preprocessing import preprocess_image
 
 DEFAULT_PROMPT = 'Briefly describe the scene and the main objects in 1-2 sentences.'
+_MAX_ERROR_MESSAGE_LEN = 256
+
+
+def format_vlm_error_message(exc: BaseException, *, max_len: int = _MAX_ERROR_MESSAGE_LEN) -> str:
+    """Format an exception into a concise single-line error message for VlmResult."""
+    detail = ' '.join(str(exc).split())
+    prefix = type(exc).__name__
+    message = f'{prefix}: {detail}' if detail else prefix
+    if len(message) > max_len:
+        return f'{message[: max_len - 3]}...'
+    return message
+
+
+def _build_vlm_result(
+    *,
+    frame: CompressedImage,
+    config: 'InferenceRequestConfig',
+    latency_sec: float,
+    success: bool,
+    response_text: str,
+    error_message: str,
+    image: CompressedImage,
+) -> VlmResult:
+    result = VlmResult()
+    result.stamp = frame.header.stamp
+    result.prompt = config.prompt
+    result.language = config.language
+    result.model = config.model
+    result.response_text = response_text
+    result.latency_sec = latency_sec
+    result.success = success
+    result.error_message = error_message
+    result.image = image
+    return result
 
 
 @dataclass(frozen=True)
@@ -146,7 +181,7 @@ class VlmNode(Node):
         self.declare_parameter('language', DEFAULT_LANGUAGE)
         self.declare_parameter('paused', True)
         self.declare_parameter('max_tokens', 128)
-        self.declare_parameter('timeout_sec', 30.0)
+        self.declare_parameter('timeout_sec', ORIN_VLM_COLD_LOAD_TIMEOUT_SEC)
         self.declare_parameter('max_image_size', 640)
         self.declare_parameter('jpeg_quality', 85)
 
@@ -283,13 +318,18 @@ class VlmNode(Node):
 
     def _run_inference(self, frame: CompressedImage, config: InferenceRequestConfig) -> None:
         start_time = time.monotonic()
-        result: VlmResult | None = None
+        compressed = CompressedImage()
         try:
             preprocessed = preprocess_image(
                 frame,
                 max_image_size=config.max_image_size,
                 jpeg_quality=config.jpeg_quality,
             )
+            compressed.header.stamp = frame.header.stamp
+            compressed.header.frame_id = frame.header.frame_id
+            compressed.format = 'jpeg'
+            compressed.data = preprocessed.jpeg_bytes
+
             self._client.reconfigure(
                 base_url=config.api_base_url,
                 api_key=config.api_key,
@@ -304,33 +344,33 @@ class VlmNode(Node):
                 max_tokens=config.max_tokens,
                 timeout=config.timeout_sec,
             )
-            latency_sec = float(time.monotonic() - start_time)
-
-            compressed = CompressedImage()
-            compressed.header.stamp = frame.header.stamp
-            compressed.header.frame_id = frame.header.frame_id
-            compressed.format = 'jpeg'
-            compressed.data = preprocessed.jpeg_bytes
-
-            result = VlmResult()
-            result.stamp = frame.header.stamp
-            result.prompt = config.prompt
-            result.language = config.language
-            result.model = config.model
-            result.response_text = response_text
-            result.latency_sec = latency_sec
-            result.success = True
-            result.error_message = ''
-            result.image = compressed
+            result = _build_vlm_result(
+                frame=frame,
+                config=config,
+                latency_sec=float(time.monotonic() - start_time),
+                success=True,
+                response_text=response_text,
+                error_message='',
+                image=compressed,
+            )
         except Exception as exc:  # noqa: BLE001
-            self.get_logger().warning(f'VLM inference failed: {exc}')
-            result = None
+            error_msg = format_vlm_error_message(exc)
+            self.get_logger().warning(f'VLM inference failed: {error_msg}')
+            # Why: publish explicit failure status so /vlm/result consumers can surface
+            # preprocessing, timeout, or empty-response errors instead of stalling silently.
+            result = _build_vlm_result(
+                frame=frame,
+                config=config,
+                latency_sec=float(time.monotonic() - start_time),
+                success=False,
+                response_text='',
+                error_message=error_msg,
+                image=compressed,
+            )
         finally:
             with self._state_lock:
                 self._in_flight = False
 
-        if result is None or not result.success:
-            return
         with self._state_lock:
             if self._paused or self._shutting_down:
                 return
