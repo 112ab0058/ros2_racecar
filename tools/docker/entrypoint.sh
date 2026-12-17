@@ -19,6 +19,7 @@ if [ -d "${VENV_SITE}" ]; then
     esac
 fi
 
+# Ref: docs/REFERENCE.md#ENV-CONFIG (fixed container-side workspace mount)
 WS_DIR="${R550_WS_DIR:-/srv/projects/ws}"
 if [ -f "${WS_DIR}/install/setup.bash" ]; then
     # shellcheck disable=SC1091

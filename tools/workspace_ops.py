@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 FORBIDDEN_PACKAGES = {"r550_sim"}
+# Ref: docs/REFERENCE.md#ENV-CONFIG (5 persistent runtime subdirectories under var)
 VAR_SUBDIRS = ("certs", "config", "maps", "bags", "logs")
 
 
@@ -34,6 +35,12 @@ def _paths_overlap(a: Path, b: Path) -> bool:
 
 def validate_paths(repo_raw: str, ws_raw: str, var_raw: str) -> tuple[Path, Path, Path]:
     """Validate repo, ws, and var against overlap and forbidden home/root locations."""
+    for label, raw in (("ws", ws_raw), ("var", var_raw)):
+        if raw.strip().startswith("~"):
+            raise ValueError(
+                f"Forbidden {label} path ({raw}): must not reside under home or root (~)"
+            )
+
     repo = _norm_path(repo_raw)
     ws = _norm_path(ws_raw)
     var = _norm_path(var_raw)

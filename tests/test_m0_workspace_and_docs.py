@@ -499,22 +499,32 @@ def test_dockerfile_compose_and_systemd_contracts() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM ${CUDA_IMAGE} AS runtime" in dockerfile
     assert "FROM runtime AS sim" in dockerfile
+    assert "ros-jazzy-foxglove-bridge" in dockerfile
     assert "cv_bridge" not in dockerfile
     assert "gradio" not in dockerfile
     assert "/opt/venv/lib/python3.12/site-packages" in dockerfile
 
-    service = (REPO_ROOT / "tools" / "systemd" / "r550-ros2-console.service").read_text(encoding="utf-8")
-    assert "ROS_DOMAIN_ID=10" in service
-    assert "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST" in service
-    assert "R550_AUTOSTART_STACK=false" in service
-    assert "9443" in service
-    assert "WorkingDirectory=/srv/projects/var" in service
+    # Host systemd unit must be removed in favor of pure Docker deployment.
+    assert not (REPO_ROOT / "tools" / "systemd" / "r550-ros2-console.service").exists()
 
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "~/" not in compose
     assert "$HOME" not in compose
     assert "${HOME}" not in compose
-    assert "${R550_OLLAMA_DIR:-/srv/projects/var/ollama}:/models/ollama" in compose
+    assert "${R550_OLLAMA_DIR:-../var/ollama}:/models/ollama" in compose
+    assert "LLAMA_ARG_CACHE_RAM" in compose
+    assert "OLLAMA_NUM_PARALLEL" in compose
+    assert "OLLAMA_MAX_LOADED_MODELS" in compose
+    assert "OLLAMA_CONTEXT_LENGTH" in compose
+    assert "R550_ORIN_RUNTIME" in compose
+    assert "wro_r550-ros2-racecar" not in compose
+
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "CUDA_IMAGE=" in env_example
+    assert "LLAMA_ARG_CACHE_RAM=0" in env_example
+    assert "R550_REPO_DIR=." in env_example
+    assert "R550_WS_DIR=../ws" in env_example
+    assert "R550_VAR_DIR=../var" in env_example
 
 
 def test_sync_and_build_runs_colcon_build() -> None:

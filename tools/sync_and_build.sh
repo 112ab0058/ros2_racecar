@@ -4,12 +4,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-REPO_DIR="${R550_REPO_DIR:-/srv/projects/wro_r550-ros2-racecar}"
-if [ -z "${R550_REPO_DIR:-}" ] && [ ! -f "${REPO_DIR}/tools/runtime_packages.txt" ] && [ -f "${DEFAULT_REPO_DIR}/tools/runtime_packages.txt" ]; then
-    REPO_DIR="${DEFAULT_REPO_DIR}"
-fi
-WS_DIR="${R550_WS_DIR:-/srv/projects/ws}"
-VAR_DIR="${R550_VAR_DIR:-/srv/projects/var}"
+REPO_DIR="${R550_REPO_DIR:-${DEFAULT_REPO_DIR}}"
+WS_DIR="${R550_WS_DIR:-}"
+VAR_DIR="${R550_VAR_DIR:-}"
 
 STAGE_ONLY=0
 DO_PULL=0
@@ -23,9 +20,9 @@ Synchronize runtime ROS 2 packages from R550_REPO_DIR into sibling R550_WS_DIR,
 initialize R550_VAR_DIR subdirectories, run colcon build, and write BUILD_INFO.json.
 
 Options:
-  --repo PATH       Override R550_REPO_DIR (default: /srv/projects/wro_r550-ros2-racecar)
-  --ws PATH         Override R550_WS_DIR (default: /srv/projects/ws)
-  --var PATH        Override R550_VAR_DIR (default: /srv/projects/var)
+  --repo PATH       Override R550_REPO_DIR (default: derived from script location)
+  --ws PATH         Override R550_WS_DIR (default: <parent_of_repo>/ws)
+  --var PATH        Override R550_VAR_DIR (default: <parent_of_repo>/var)
   --stage-only      Stage packages, init var, and write BUILD_INFO.json without colcon build
   --pull            git pull --ff-only in repo and re-exec latest sync_and_build.sh
   --allow-missing   Skip packages in runtime_packages.txt not yet present in repo/src
@@ -74,12 +71,35 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# Why: resolve relative REPO_DIR (e.g. ".") before taking dirname so sibling ws/var never land inside repo.
+if [ -d "${REPO_DIR}" ]; then
+    REPO_DIR="$(cd "${REPO_DIR}" && pwd)"
+fi
+SIBLING_ROOT="$(dirname "${REPO_DIR}")"
+# Ref: docs/REFERENCE.md#ENV-CONFIG (dynamic sibling workspace and var paths)
+WS_DIR="${WS_DIR:-${SIBLING_ROOT}/ws}"
+VAR_DIR="${VAR_DIR:-${SIBLING_ROOT}/var}"
+
+PYTHON_BIN="python3"
+CMAKE_PY_ARGS=()
+if [ -x "/opt/venv/bin/python3" ]; then
+    PYTHON_BIN="/opt/venv/bin/python3"
+    export PATH="/opt/venv/bin:${PATH}"
+    # Why: bind CMake and ament_python shebangs to /opt/venv so numpy<2 and pip deps resolve without PYTHONPATH hacks.
+    # Ref: docs/REFERENCE.md#ENV-CONFIG
+    CMAKE_PY_ARGS=(
+        --cmake-args
+        "-DPython3_EXECUTABLE=${PYTHON_BIN}"
+        "-DPYTHON_EXECUTABLE=${PYTHON_BIN}"
+    )
+fi
+
 OPS_PY="${REPO_DIR}/tools/workspace_ops.py"
 if [ ! -f "${OPS_PY}" ]; then
     OPS_PY="${SCRIPT_DIR}/workspace_ops.py"
 fi
 
-python3 "${OPS_PY}" validate --repo "${REPO_DIR}" --ws "${WS_DIR}" --var "${VAR_DIR}"
+"${PYTHON_BIN}" "${OPS_PY}" validate --repo "${REPO_DIR}" --ws "${WS_DIR}" --var "${VAR_DIR}"
 
 if [ "${DO_PULL}" -eq 1 ]; then
     if ! git -C "${REPO_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -95,7 +115,7 @@ fi
 
 STAGE_ARGS=(stage --repo "${REPO_DIR}" --ws "${WS_DIR}" --var "${VAR_DIR}")
 [ "${ALLOW_MISSING}" -eq 1 ] && STAGE_ARGS+=(--allow-missing)
-STAGED_STR="$(python3 "${OPS_PY}" "${STAGE_ARGS[@]}")"
+STAGED_STR="$("${PYTHON_BIN}" "${OPS_PY}" "${STAGE_ARGS[@]}")"
 read -r -a STAGED_PKGS <<< "${STAGED_STR}"
 
 if [ "${STAGE_ONLY}" -eq 0 ] && [ "${#STAGED_PKGS[@]}" -gt 0 ]; then
@@ -105,16 +125,17 @@ if [ "${STAGE_ONLY}" -eq 0 ] && [ "${#STAGED_PKGS[@]}" -gt 0 ]; then
         source "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash"
         set -u
     fi
-    VENV_SP="/opt/venv/lib/python3.12/site-packages"
-    if [ -d "${VENV_SP}" ]; then
-        case ":${PYTHONPATH:-}:" in
-            *":${VENV_SP}:"*) ;;
-            *) export PYTHONPATH="${VENV_SP}${PYTHONPATH:+:${PYTHONPATH}}" ;;
-        esac
-    fi
     (
         cd "${WS_DIR}"
-        colcon build --packages-select "${STAGED_PKGS[@]}"
+        if [ "${#CMAKE_PY_ARGS[@]}" -gt 0 ]; then
+            if "${PYTHON_BIN}" -c "import colcon_core" >/dev/null 2>&1; then
+                "${PYTHON_BIN}" -m colcon build --packages-select "${STAGED_PKGS[@]}" "${CMAKE_PY_ARGS[@]}"
+            else
+                colcon build --packages-select "${STAGED_PKGS[@]}" "${CMAKE_PY_ARGS[@]}"
+            fi
+        else
+            colcon build --packages-select "${STAGED_PKGS[@]}"
+        fi
     )
 fi
 
@@ -123,4 +144,4 @@ INFO_ARGS=(write-build-info --repo "${REPO_DIR}" --ws "${WS_DIR}" --var "${VAR_D
 if [ "${#STAGED_PKGS[@]}" -gt 0 ]; then
     INFO_ARGS+=(--packages "${STAGED_PKGS[@]}")
 fi
-python3 "${OPS_PY}" "${INFO_ARGS[@]}"
+"${PYTHON_BIN}" "${OPS_PY}" "${INFO_ARGS[@]}"

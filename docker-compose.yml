@@ -1,12 +1,16 @@
 services:
   ollama:
-    profiles: ["sim"]
+    profiles: ["sim", "orin"]
     build:
       context: .
       dockerfile: Dockerfile
       target: runtime
+      args:
+        # Ref: docs/REFERENCE.md#ENV-JETPACK
+        CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04}
     image: r550-ros2:runtime
     container_name: r550-ollama
+    runtime: ${R550_DOCKER_RUNTIME:-runc}
     network_mode: host
     ipc: host
     restart: unless-stopped
@@ -19,10 +23,17 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       OLLAMA_HOST: ${OLLAMA_HOST:-0.0.0.0:11434}
       OLLAMA_MODELS: /models/ollama
-      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-4096}
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-14 (disable llama.cpp host RAM prompt cache to prevent Orin OOM)
+      LLAMA_ARG_CACHE_RAM: ${LLAMA_ARG_CACHE_RAM:-0}
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-14 (single inference slot to bound KV cache)
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13 (single loaded model to prevent dual-model OOM)
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      # Ref: docs/REFERENCE.md#ENV-CONFIG
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-2048}
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:--1}
     volumes:
-      - ${R550_OLLAMA_DIR:-/srv/projects/var/ollama}:/models/ollama
+      - ${R550_OLLAMA_DIR:-../var/ollama}:/models/ollama
     deploy:
       resources:
         reservations:
@@ -37,8 +48,12 @@ services:
       context: .
       dockerfile: Dockerfile
       target: sim
+      args:
+        # Ref: docs/REFERENCE.md#ENV-JETPACK
+        CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04}
     image: r550-ros2:sim
     container_name: r550-sim
+    runtime: ${R550_DOCKER_RUNTIME:-runc}
     network_mode: host
     ipc: host
     stdin_open: true
@@ -56,19 +71,22 @@ services:
       QT_X11_NO_MITSHM: "1"
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: all
+      # Ref: docs/REFERENCE.md#ENV-CONFIG
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-10}
       ROS_AUTOMATIC_DISCOVERY_RANGE: ${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}
       RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
-      R550_REPO_DIR: /srv/projects/wro_r550-ros2-racecar
+      R550_REPO_DIR: /srv/projects/repo
       R550_WS_DIR: /srv/projects/ws
       R550_VAR_DIR: /srv/projects/var
       R550_WEB_PORT: ${R550_WEB_PORT:-9443}
+      R550_MONITOR_PORT: ${R550_MONITOR_PORT:-9444}
       OLLAMA_HOST: ${OLLAMA_HOST:-127.0.0.1:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-vl:2b-instruct-q8_0}
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:0.8b}
     volumes:
-      - .:/srv/projects/wro_r550-ros2-racecar
-      - r550_sim_ws:/srv/projects/ws
-      - r550_sim_var:/srv/projects/var
+      - ${R550_REPO_DIR:-.}:/srv/projects/repo
+      - ${R550_WS_DIR:-../ws}:/srv/projects/ws
+      - ${R550_VAR_DIR:-../var}:/srv/projects/var
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - /mnt/wslg:/mnt/wslg:rw
     deploy:
@@ -85,11 +103,17 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
+      args:
+        # Ref: docs/REFERENCE.md#ENV-JETPACK
+        CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04}
     image: r550-ros2:runtime
     container_name: r550-orin
+    # Ref: docs/REFERENCE.md#ENV-CONFIG (Jetson native nvidia runtime)
+    runtime: ${R550_ORIN_RUNTIME:-nvidia}
     network_mode: host
     ipc: host
     privileged: true
+    restart: unless-stopped
     stdin_open: true
     tty: true
     env_file:
@@ -98,21 +122,25 @@ services:
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: all
+      # Ref: docs/REFERENCE.md#ENV-CONFIG
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-10}
       ROS_AUTOMATIC_DISCOVERY_RANGE: ${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}
       RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
-      R550_REPO_DIR: /srv/projects/wro_r550-ros2-racecar
+      R550_REPO_DIR: /srv/projects/repo
       R550_WS_DIR: /srv/projects/ws
       R550_VAR_DIR: /srv/projects/var
+      # Why: keep standby-only on boot so serial/camera devices are not pre-locked before preflight.
       R550_AUTOSTART_STACK: ${R550_AUTOSTART_STACK:-false}
       R550_WEB_PORT: ${R550_WEB_PORT:-9443}
+      R550_MONITOR_PORT: ${R550_MONITOR_PORT:-9444}
       OLLAMA_HOST: ${OLLAMA_HOST:-127.0.0.1:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-vl:2b-instruct-q8_0}
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:0.8b}
     volumes:
       - /dev:/dev
-      - ${R550_REPO_DIR:-/srv/projects/wro_r550-ros2-racecar}:/srv/projects/wro_r550-ros2-racecar:ro
-      - ${R550_WS_DIR:-/srv/projects/ws}:/srv/projects/ws
-      - ${R550_VAR_DIR:-/srv/projects/var}:/srv/projects/var
+      - ${R550_REPO_DIR:-.}:/srv/projects/repo:ro
+      - ${R550_WS_DIR:-../ws}:/srv/projects/ws
+      - ${R550_VAR_DIR:-../var}:/srv/projects/var
     deploy:
       resources:
         reservations:
@@ -120,7 +148,3 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-
-volumes:
-  r550_sim_ws: {}
-  r550_sim_var: {}

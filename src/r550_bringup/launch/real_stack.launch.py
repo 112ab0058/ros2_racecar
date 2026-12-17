@@ -170,6 +170,17 @@ def _real_stack_actions(context) -> list:
             )
         )
 
+    if arg['launch_foxglove'].lower() == 'true':
+        actions.append(
+            Node(
+                package='foxglove_bridge',
+                executable='foxglove_bridge',
+                name='foxglove_bridge',
+                output='screen',
+                parameters=[{'use_sim_time': False}],
+            )
+        )
+
     return actions
 
 
@@ -219,7 +230,12 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument(
             'launch_web',
             default_value='false',
-            description='Include r550_web console (false by default when systemd runs console).',
+            description='Include r550_web console if requested.',
+        ),
+        DeclareLaunchArgument(
+            'launch_foxglove',
+            default_value='false',
+            description='Launch foxglove_bridge WebSocket node for debugging.',
         ),
         DeclareLaunchArgument(
             'target_laps',

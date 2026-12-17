@@ -8,7 +8,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch_ros.actions import SetParametersFromFile
+from launch_ros.actions import Node, SetParametersFromFile
 
 from r550_bringup.launch_helpers import (
     apply_node_arg_overrides,
@@ -116,6 +116,17 @@ def _sim_stack_actions(context) -> list:
             )
         )
 
+    if arg['launch_foxglove'].lower() == 'true':
+        actions.append(
+            Node(
+                package='foxglove_bridge',
+                executable='foxglove_bridge',
+                name='foxglove_bridge',
+                output='screen',
+                parameters=[{'use_sim_time': True}],
+            )
+        )
+
     return actions
 
 
@@ -159,6 +170,11 @@ def generate_launch_description() -> LaunchDescription:
             'launch_web',
             default_value='false',
             description='Include r550_web console if requested.',
+        ),
+        DeclareLaunchArgument(
+            'launch_foxglove',
+            default_value='false',
+            description='Launch foxglove_bridge WebSocket node for debugging.',
         ),
         DeclareLaunchArgument(
             'target_laps',

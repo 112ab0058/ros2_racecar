@@ -1,7 +1,9 @@
+# Ref: docs/REFERENCE.md#ENV-JETPACK (JetPack 7.2 / L4T r39.2 / CUDA 13.2.1)
 ARG CUDA_IMAGE=nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04
 
 FROM ${CUDA_IMAGE} AS runtime
 
+# Ref: docs/REFERENCE.md#ENV-CONFIG (/opt/venv with numpy<2)
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -38,6 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update && apt-get install -y --no-install-recommends \
         python3-colcon-common-extensions \
         ros-jazzy-compressed-image-transport \
+        ros-jazzy-foxglove-bridge \
         ros-jazzy-image-transport \
         ros-jazzy-nav2-bringup \
         ros-jazzy-navigation2 \
