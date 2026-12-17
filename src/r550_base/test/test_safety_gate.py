@@ -6,13 +6,14 @@ import pytest
 
 from r550_base.safety_gate import (
     BLOCK_CMD_TIMEOUT,
+    BLOCK_COMMANDS_DISABLED,
     BLOCK_ESTOP,
     BLOCK_FEEDBACK_TIMEOUT,
     BLOCK_HEARTBEAT_TIMEOUT,
+    BLOCK_IDLE_DISARMED,
     BLOCK_LOW_VOLTAGE,
     BLOCK_NON_FINITE,
     BLOCK_NONE,
-    BLOCK_NOT_AUTHORIZED,
     MODE_AUTONOMOUS,
     MODE_ESTOP,
     MODE_IDLE,
@@ -41,8 +42,9 @@ def test_disabled_by_default_blocks_all_motion():
     gate.set_cmd(SOURCE_TELEOP, 0.0, 0.2, 0.3)
     d = gate.update(0.05, last_feedback_time=0.05)
     assert (d.vx, d.wz) == (0.0, 0.0)
+    assert not d.commands_enabled
     assert not d.authorized
-    assert d.block_reason == BLOCK_NOT_AUTHORIZED
+    assert d.block_reason == BLOCK_COMMANDS_DISABLED
 
 
 def test_single_source_arbitration_by_heartbeat_mode():
@@ -69,7 +71,7 @@ def test_single_source_arbitration_by_heartbeat_mode():
     d = gate.update(0.15, last_feedback_time=0.15)
     assert (d.vx, d.wz) == (0.0, 0.0)
     assert d.active_source == SOURCE_NONE
-    assert d.block_reason == BLOCK_NOT_AUTHORIZED
+    assert d.block_reason == BLOCK_IDLE_DISARMED
 
 
 def test_heartbeat_timeouts_teleop_vs_autonomous():
@@ -117,7 +119,7 @@ def test_estop_latches_and_requires_reset_estop():
     assert ok
     d3 = gate.update(0.20, last_feedback_time=0.20)
     assert not d3.estop_latched
-    assert d3.block_reason == BLOCK_NOT_AUTHORIZED
+    assert d3.block_reason == BLOCK_IDLE_DISARMED
 
     gate.set_heartbeat(0.25, MODE_TELEOP, strict_hold=True)
     gate.set_cmd(SOURCE_TELEOP, 0.25, 0.2, 0.0)

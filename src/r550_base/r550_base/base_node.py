@@ -34,7 +34,12 @@ from .protocol import (
     encode_command,
     stop_command,
 )
-from .safety_gate import BLOCK_CMD_TIMEOUT, BLOCK_NONE, BLOCK_NOT_AUTHORIZED
+from .safety_gate import (
+    BLOCK_CMD_TIMEOUT,
+    BLOCK_COMMANDS_DISABLED,
+    BLOCK_IDLE_DISARMED,
+    BLOCK_NONE,
+)
 from .zupt import GyroBias, ScanStill
 
 UNUSED_COVARIANCE = 1.0e6
@@ -237,6 +242,9 @@ class R550BaseNode(SafetyGateRosMixin, Node):
         except Exception:
             pass
 
+    def _current_feedback_time(self) -> float | None:
+        return self._last_frame_time
+
     def _command_tick(self) -> None:
         now = node_monotonic_time(self)
         with self._lock:
@@ -370,7 +378,12 @@ class R550BaseNode(SafetyGateRosMixin, Node):
             if fb.voltage < float(self.p['low_battery_warn_voltage']):
                 level = DiagnosticStatus.WARN
                 msgs.append(f'battery low {fb.voltage:.2f} V')
-            if decision.block_reason not in (BLOCK_NONE, BLOCK_NOT_AUTHORIZED, BLOCK_CMD_TIMEOUT):
+            if decision.block_reason not in (
+                BLOCK_NONE,
+                BLOCK_COMMANDS_DISABLED,
+                BLOCK_IDLE_DISARMED,
+                BLOCK_CMD_TIMEOUT,
+            ):
                 level = DiagnosticStatus.WARN
                 msgs.append(f'safety_gate: {decision.block_reason}')
 

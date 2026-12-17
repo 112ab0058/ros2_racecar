@@ -7,10 +7,11 @@ string mode
 # Active velocity command source: NONE | TELEOP | AUTONOMOUS
 string active_source
 
-# Active block reason: NONE | NOT_AUTHORIZED | ESTOP | FEEDBACK_TIMEOUT |
-# LOW_VOLTAGE | CMD_TIMEOUT | NON_FINITE | HEARTBEAT_TIMEOUT
+# Active block reason: NONE | COMMANDS_DISABLED | IDLE_DISARMED | ESTOP |
+# FEEDBACK_TIMEOUT | LOW_VOLTAGE | CMD_TIMEOUT | NON_FINITE | HEARTBEAT_TIMEOUT
 string block_reason
 
+bool commands_enabled
 bool authorized
 bool estop_latched
 bool low_voltage_tripped

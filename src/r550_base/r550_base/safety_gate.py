@@ -16,13 +16,21 @@ SOURCE_TELEOP = 'TELEOP'
 SOURCE_AUTONOMOUS = 'AUTONOMOUS'
 
 BLOCK_NONE = 'NONE'
-BLOCK_NOT_AUTHORIZED = 'NOT_AUTHORIZED'
+BLOCK_COMMANDS_DISABLED = 'COMMANDS_DISABLED'
+BLOCK_IDLE_DISARMED = 'IDLE_DISARMED'
 BLOCK_ESTOP = 'ESTOP'
 BLOCK_HEARTBEAT_TIMEOUT = 'HEARTBEAT_TIMEOUT'
 BLOCK_FEEDBACK_TIMEOUT = 'FEEDBACK_TIMEOUT'
 BLOCK_LOW_VOLTAGE = 'LOW_VOLTAGE'
 BLOCK_CMD_TIMEOUT = 'CMD_TIMEOUT'
 BLOCK_NON_FINITE = 'NON_FINITE'
+
+# Ref: docs/REFERENCE.md#HW-STEER (Safety Gate feedback timeout threshold)
+DEFAULT_FEEDBACK_TIMEOUT_SEC = 0.5
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-11 (E351S 3S2P LPF low-voltage trip & 0.2 V hysteresis)
+DEFAULT_MIN_BATTERY_VOLTAGE_V = 10.5
+DEFAULT_BATTERY_HYSTERESIS_V = 0.2
+DEFAULT_BATTERY_FILTER_TIME_SEC = 2.0
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -47,6 +55,7 @@ class SafetyDecision:
     mode: str
     active_source: str
     block_reason: str
+    commands_enabled: bool
     authorized: bool
     estop_latched: bool
     low_voltage_tripped: bool
@@ -62,7 +71,7 @@ class SafetyGate:
         *,
         enable_commands: bool = False,
         cmd_timeout: float = 0.3,
-        feedback_timeout: float = 0.5,
+        feedback_timeout: float = DEFAULT_FEEDBACK_TIMEOUT_SEC,
         teleop_heartbeat_timeout: float = 0.35,
         auto_heartbeat_timeout: float = 0.5,
         max_vx: float = 0.3,
@@ -73,9 +82,9 @@ class SafetyGate:
         min_turn_radius_left: float = 0.315,
         min_turn_radius_right: float = 0.35,
         straight_trim: float = 0.0,
-        min_battery_voltage: float = 10.5,
-        battery_hysteresis: float = 0.2,
-        battery_filter_time: float = 2.0,
+        min_battery_voltage: float = DEFAULT_MIN_BATTERY_VOLTAGE_V,
+        battery_hysteresis: float = DEFAULT_BATTERY_HYSTERESIS_V,
+        battery_filter_time: float = DEFAULT_BATTERY_FILTER_TIME_SEC,
     ) -> None:
         self._validate_params(
             cmd_timeout=cmd_timeout,
@@ -130,9 +139,11 @@ class SafetyGate:
         self.out_vx = 0.0
         self.out_wz = 0.0
         self.last_tick: float | None = None
-        self.last_decision = self._build_decision(
-            0.0, 0.0, SOURCE_NONE, BLOCK_NOT_AUTHORIZED, False
+        self._last_feedback_time: float | None = None
+        initial_block = (
+            BLOCK_COMMANDS_DISABLED if not self.enable_commands else BLOCK_IDLE_DISARMED
         )
+        self.last_decision = self._build_decision(0.0, 0.0, SOURCE_NONE, initial_block, False)
 
     @staticmethod
     def _validate_params(**vals: float) -> None:
@@ -212,8 +223,35 @@ class SafetyGate:
         self.out_vx = 0.0
         self.out_wz = 0.0
 
-    def reset_estop(self, reason: str = '') -> tuple[bool, str]:
-        """Clear latched ESTOP and return to safe IDLE state."""
+    def reset_estop(
+        self,
+        reason: str = '',
+        *,
+        now: float | None = None,
+        last_feedback_time: float | None = None,
+    ) -> tuple[bool, str]:
+        """Clear latched ESTOP and return to safe IDLE state when hardware faults are clear."""
+        # Why: clearing ESTOP while battery is still under the hysteresis threshold would
+        # immediately re-expose the chassis to brownout/STM32 cutoff upon re-arming.
+        if self.low_voltage_tripped:
+            return False, 'cannot reset ESTOP while low_voltage_tripped is active'
+
+        eval_now = self.last_tick if now is None else float(now)
+        eval_fb = (
+            self._last_feedback_time
+            if (now is None and last_feedback_time is None)
+            else last_feedback_time
+        )
+        # Why: if feedback was previously established and then lost, hardware may be
+        # disconnected or hung; allow cold-start reset before first feedback (eval_fb is None),
+        # but block reset once an established feedback link has timed out.
+        if (
+            eval_fb is not None
+            and eval_now is not None
+            and (eval_now - eval_fb) > self.feedback_timeout
+        ):
+            return False, 'cannot reset ESTOP while feedback is timed out'
+
         was_latched = self.estop_latched
         self.estop_latched = False
         self.estop_reason = ''
@@ -274,6 +312,7 @@ class SafetyGate:
         """Evaluate Safety Gate rules in strict priority order and return clamped (vx, wz)."""
         dt = 0.0 if self.last_tick is None else max(0.0, now - self.last_tick)
         self.last_tick = now
+        self._last_feedback_time = last_feedback_time
 
         active_source, block_reason, authorized = self._evaluate_safety(now, last_feedback_time)
         if block_reason != BLOCK_NONE:
@@ -294,8 +333,10 @@ class SafetyGate:
     ) -> tuple[str, str, bool]:
         if self.estop_latched:
             return SOURCE_NONE, BLOCK_ESTOP, False
-        if not self.enable_commands or self.mode == MODE_IDLE or self.heartbeat_time is None:
-            return SOURCE_NONE, BLOCK_NOT_AUTHORIZED, False
+        if not self.enable_commands:
+            return SOURCE_NONE, BLOCK_COMMANDS_DISABLED, False
+        if self.mode == MODE_IDLE or self.heartbeat_time is None:
+            return SOURCE_NONE, BLOCK_IDLE_DISARMED, False
 
         hb_timeout = (
             self.teleop_heartbeat_timeout
@@ -354,6 +395,7 @@ class SafetyGate:
             mode=self.mode,
             active_source=active_source,
             block_reason=block_reason,
+            commands_enabled=self.enable_commands,
             authorized=authorized,
             estop_latched=self.estop_latched,
             low_voltage_tripped=self.low_voltage_tripped,

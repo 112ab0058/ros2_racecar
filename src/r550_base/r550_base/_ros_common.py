@@ -115,6 +115,7 @@ def make_safety_status_msg(
     msg.mode = decision.mode
     msg.active_source = decision.active_source
     msg.block_reason = decision.block_reason
+    msg.commands_enabled = bool(decision.commands_enabled)
     msg.authorized = decision.authorized
     msg.estop_latched = decision.estop_latched
     msg.low_voltage_tripped = decision.low_voltage_tripped
@@ -164,11 +165,19 @@ class SafetyGateRosMixin:
                 source=msg.source,
             )
 
+    def _current_feedback_time(self) -> float | None:
+        return None
+
     def _on_reset_estop(
         self, req: ResetEstop.Request, resp: ResetEstop.Response
     ) -> ResetEstop.Response:
+        now = node_monotonic_time(self)
         with self._lock:
-            ok, message = self.gate.reset_estop(req.reason)
+            ok, message = self.gate.reset_estop(
+                req.reason,
+                now=now,
+                last_feedback_time=self._current_feedback_time(),
+            )
         resp.success = ok
         resp.message = message
         return resp

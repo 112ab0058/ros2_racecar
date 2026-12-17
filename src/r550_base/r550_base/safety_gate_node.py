@@ -45,6 +45,9 @@ class SafetyGateNode(SafetyGateRosMixin, Node):
 
         self._timer = self.create_timer(1.0 / command_rate, self._tick)
 
+    def _current_feedback_time(self) -> float | None:
+        return self._last_feedback_time
+
     def _on_odom(self, _msg: Odometry) -> None:
         with self._lock:
             self._last_feedback_time = node_monotonic_time(self)
