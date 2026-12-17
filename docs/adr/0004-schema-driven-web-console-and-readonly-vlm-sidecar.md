@@ -1,3 +1,5 @@
-# 宣告式擴充統一控制台、按需硬體佔用與唯讀視覺語言旁路
+# 雙 Port 讀寫分離網頁服務、宣告式調參與唯讀視覺語言旁路
 
-人機操作介面統一由獨立系統服務 `r550-ros2-console.service`（預設連接埠 `:9443`、獨立 `ROS_DOMAIN_ID`）提供，開機預設僅常駐輕量統一控制台而不立即鎖定串口與相機，於啟動 ROS 堆疊前執行硬體佔用預檢、關閉堆疊時完整釋放硬體資源。各套件以自帶的宣告式參數 Schema 由控制台透過 `ament_index` 自動發現並動態生成控制面板（持久化覆蓋值寫入 `var`）；全系統影像統一採用 `sensor_msgs/CompressedImage` 傳輸，並將視覺語言旁路隔離為連接獨立 Ollama 程序（OpenAI 相容介面）的純唯讀觀察者，確保車載統一記憶體可隨時釋放且絕不干擾即時控制迴路。
+Status: accepted (updated for pure Docker dual-port architecture)
+
+人機介面由單一 `r550_web` 程序（於 `r550-orin` 容器透過 `restart: unless-stopped` 常駐待命，維持 `R550_AUTOSTART_STACK=false` 不預鎖串口與相機）同時提供雙連接埠讀寫隔離：**操作控制台**（`:9443`，權杖驗證、唯一控車授權心跳、極簡 8-way D-pad 與 `ament_index` `settings_schema.yaml` 動態調參）與**唯讀監看台**（`:9444`，共享同一 `RosBridge` 遙測快取、附加主機資源與 ROS 健康觀測、零控制心跳與零寫入權限），避免多端檢視時搶佔控制權或觸發斷線急停。全系統影像統一採用 `sensor_msgs/CompressedImage`（零 `cv_bridge`、零 `gradio`），**視覺語言旁路**（`r550_vlm`）維持透過 OpenAI 相容介面連線至獨立推論容器（目前為 Ollama，未來可無痛替換為 `llama-server`），絕不介入運動控制。

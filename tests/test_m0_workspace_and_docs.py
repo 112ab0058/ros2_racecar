@@ -467,21 +467,24 @@ def test_check_md_links_detects_broken_links_and_passes_valid_repo() -> None:
 def test_living_docs_exist_and_have_zero_broken_links() -> None:
     living_docs = [
         REPO_ROOT / "README.md",
-        REPO_ROOT / "docs" / "ARCHITECTURE.md",
-        REPO_ROOT / "docs" / "OPERATIONS_FLOW.md",
         REPO_ROOT / "AGENTS.md",
         REPO_ROOT / "GLOSSARY.md",
-        REPO_ROOT / "docs" / "adr" / "0001-sibling-runtime-workspace-and-var-under-srv.md",
-        REPO_ROOT / "docs" / "HARDWARE.md",
         REPO_ROOT / "docs" / "RUNBOOK.md",
+        REPO_ROOT / "docs" / "REFERENCE.md",
+        REPO_ROOT / "docs" / "PHYSICAL_DEFECTS.md",
+        REPO_ROOT / "docs" / "BACKLOG.md",
+        REPO_ROOT / "docs" / "agents" / "coding-guide.md",
+        REPO_ROOT / "docs" / "adr" / "0001-sibling-runtime-workspace-and-var-under-srv.md",
+        REPO_ROOT / "docs" / "adr" / "0002-four-layer-control-hierarchy-and-bottom-safety-gate.md",
+        REPO_ROOT / "docs" / "adr" / "0003-online-slam-rolling-goal-lap-navigation.md",
+        REPO_ROOT / "docs" / "adr" / "0004-schema-driven-web-console-and-readonly-vlm-sidecar.md",
+        REPO_ROOT / "docs" / "adr" / "0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md",
     ]
     for doc in living_docs:
         assert doc.is_file(), f"Missing living doc: {doc}"
 
-    arch = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    ops = (REPO_ROOT / "docs" / "OPERATIONS_FLOW.md").read_text(encoding="utf-8")
-    assert "```mermaid" in arch
-    assert "```mermaid" in ops
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "```mermaid" in readme
 
     res = subprocess.run(
         ["python3", str(CHECK_MD_LINKS_SCRIPT), "--repo", str(REPO_ROOT)],

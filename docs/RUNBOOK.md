@@ -1,98 +1,106 @@
-# R550 系統操作與部署手冊
+# R550 純 Docker 操作與部署手冊
 
-純操作與指令速查手冊（平行目錄部署、`systemd` 共存設定、硬體預檢、架空安全驗證與 Docker `sim`／`orin` 指令）。
+純操作與排障速查手冊（JetPack 7.2 宿主準備、Docker `orin`／`sim` 生命週期、硬體預檢、架空首測與常見故障對照）。所有硬體數值與環境變數意義請查閱 [`docs/REFERENCE.md`](REFERENCE.md) 與 [`docs/PHYSICAL_DEFECTS.md`](PHYSICAL_DEFECTS.md)。
 
-## 1. 原生 Ubuntu 24.04 + ROS 2 Jazzy 安裝清單
+---
+
+## 1. JetPack 7.2 宿主機一次性準備（Jetson Orin）
+
+1. 確認宿主已刷為 **NVIDIA JetPack 7.2**（L4T `r39.2` / Ubuntu 24.04 / CUDA `13.2.1`）：
+   ```bash
+   cat /etc/nv_tegra_release
+   ```
+2. 確認已安裝 Docker Engine 與 `nvidia-container-toolkit`，並註冊 `nvidia` runtime：
+   ```bash
+   sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit iw
+   sudo nvidia-ctk runtime configure --runtime=docker
+   sudo systemctl restart docker
+   ```
+3. 永久關閉 Wi-Fi 省電模式（防止遙控心跳抖動 `> 0.35 s` 觸發急停）並啟用使用者 `Linger`：
+   ```bash
+   sudo iw dev wlan0 set power_save off
+   sudo loginctl enable-linger "$USER"
+   ```
+
+---
+
+## 2. 環境變數設定與平行目錄建置
 
 ```bash
-sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-  python3-colcon-common-extensions python3-venv python3-dev \
-  usbutils v4l-utils iw lsof \
-  ros-jazzy-ros-base ros-jazzy-slam-toolbox \
-  ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
-  ros-jazzy-robot-localization ros-jazzy-usb-cam \
-  ros-jazzy-image-transport ros-jazzy-compressed-image-transport \
-  ros-jazzy-rmw-fastrtps-cpp ros-jazzy-robot-state-publisher ros-jazzy-xacro
+# 複製環境範本；預設自動對應平行 ../ws 與 ../var，亦可於 .env 自訂宿主路徑
+cp .env.example .env
 
-# 建立 --system-site-packages 虛擬環境並鎖定 numpy<2（不使用 cv_bridge 或 gradio）
-printf 'numpy<2\n' | sudo tee /etc/pip-constraints.txt
-sudo python3 -m venv --system-site-packages /opt/venv
-sudo PIP_CONSTRAINT=/etc/pip-constraints.txt /opt/venv/bin/pip install \
-  fastapi "uvicorn[standard]" websockets openai pillow pyyaml cryptography pyserial pytest httpx "numpy<2"
+# 建置並背景常駐啟動 r550-orin 與 ollama（設為 restart: unless-stopped）
+docker compose --profile orin up -d --build
+
+# 在容器內抽取車載套件至平行 ws 並編譯（自動排除 r550_sim，產生 BUILD_INFO.json）
+docker exec -it r550-orin bash -lc "bash /srv/projects/repo/tools/sync_and_build.sh"
 ```
 
-## 2. 平行目錄初始化與抽取建置
+---
 
-依 [ADR-0001](adr/0001-sibling-runtime-workspace-and-var-under-srv.md)，將**原始碼倉庫**、**執行工作區**與 `var` 分離於 `/srv/projects`（嚴禁設於 `$HOME`、`/home/*` 或 `/root`）：
+## 3. 模型預先拉取（Ollama 容器）
+
+首次部署或更換預設模型時，於 `ollama` 容器內拉取輕量視覺語言模型（見 [PHYSICAL_DEFECTS.md#PHY-13](PHYSICAL_DEFECTS.md#PHY-13)）：
 
 ```bash
-sudo mkdir -p /srv/projects/wro_r550-ros2-racecar /srv/projects/ws /srv/projects/var
-sudo chown -R "$USER:$USER" /srv/projects
-
-# 僅抽取確認（不執行 colcon build）
-bash /srv/projects/wro_r550-ros2-racecar/tools/sync_and_build.sh --stage-only
-
-# Fast-Forward 拉取最新程式並重新抽取編譯（自動排除 r550_sim）
-bash /srv/projects/wro_r550-ros2-racecar/tools/sync_and_build.sh --pull
+docker exec -it r550-ollama ollama pull qwen3.5:0.8b
+docker exec -it r550-ollama ollama list
 ```
 
-建置完成後會生成 `/srv/projects/ws/BUILD_INFO.json`（記錄 `branch`、`commit`、`dirty`、`built_at`、`packages`）與 `/srv/projects/var/{certs,config,maps,bags,logs}`。
+---
 
-## 3. `systemd` 服務、Linger 與 Wi-Fi 省電設定
+## 4. 硬體預檢與雙埠網頁／Foxglove 連線
 
-```bash
-# 安裝獨立控制台服務（port 9443, ROS_DOMAIN_ID=10, R550_AUTOSTART_STACK=false）
-sudo cp /srv/projects/wro_r550-ros2-racecar/tools/systemd/r550-ros2-console.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now r550-ros2-console.service
+- **硬體預檢**（檢查 `Linger=yes`、Wi-Fi 省電關閉、裝置存在與讀寫權限及 `/proc` 佔用，不直接開啟串口）：
+  ```bash
+  docker exec -it r550-orin python3 /srv/projects/repo/tools/preflight.py
+  # 上車前強制要求硬體皆已接妥：加上 --require-devices
+  # 供腳本程式解析：加上 --json
+  ```
+- **操作控制台（需權杖認證，唯一控車席）**：`https://<Orin_IP>:9443/?k=<console_token>`（權杖位於宿主 `var/certs/console_token`，可於登入頁下載 `/ca.crt` 信任自簽憑證）。
+- **唯讀監看台（零控制干擾）**：`http://<Orin_IP>:9444` 或 `https://<Orin_IP>:9444`（依配置檢視車體遙測、Orin 系統資源、ROS 節點狀態與 2D 地圖）。
+- **Foxglove Studio 深度 3D 除錯（選配）**：於啟動堆疊時傳入 `launch_foxglove:=true`（預設 `false`），再用桌面／網頁版 Foxglove 連線 `ws://<Orin_IP>:8765`。
 
-# 必須啟用 logind Linger，避免 SSH 登出 10 秒後 RemoveIPC 清除 /dev/shm FastDDS 共享記憶體
-sudo loginctl enable-linger "$USER"
-loginctl show-user "$USER" -p Linger
+---
 
-# 關閉無線網卡省電模式（將 wlan0 換成實際網卡名稱）
-sudo iw dev wlan0 set power_save off
-iw dev wlan0 get power_save
-```
+## 5. 輪胎離地架空首測安全檢查程序（Air Test Checklist）
 
-## 4. 硬體佔用預檢
+1. 將車體確實架空（四輪完全離地），先關閉底盤馬達電源開關。
+2. 確認 C30D 數據線接於**中間** USB-C 孔（`by-id` `0002`，嚴禁插右側燒錄口），N10P 接於 `0001`。
+3. 開啟電源後**靜置車體至少 10 秒**，讓 C30D 完成開機單點陀螺儀歸零（[PHYSICAL_DEFECTS.md#PHY-01](PHYSICAL_DEFECTS.md#PHY-01)）。
+4. 執行 `preflight.py --require-devices`，確認回報 `PASS`。
+5. 打開 `:9443` **操作控制台**，確認 `BUILD_INFO.json` 版本與電池電壓（`>= 11.0 V`）。
+6. 點擊啟動 ROS 堆疊，檢查車身內無光達異物遮擋警告、靜止時 IMU 偏航角速度穩定趨近 `0`。
+7. 確認頂部「馬達輸出」開關狀態，用 `8-way D-pad` 測試前進／左右滿舵與**放開瞬間（`< 0.35 s`）立即煞車**及 `E-STOP` 急停鍵，確認無誤後始可落地試跑。
 
-啟動 ROS 堆疊前執行預檢（檢查 `Linger=yes`、Wi-Fi 省電關閉、以及 C30D／N10P／C70 裝置是否正被其他程序開啟）：
+---
 
-```bash
-python3 /srv/projects/wro_r550-ros2-racecar/tools/preflight.py --json
-```
-
-## 5. 架空實車首測安全檢查程序（輪胎離地）
-
-1. 將車體確實架空（四輪完全離地），先確認底盤馬達電源開關處於關閉狀態。
-2. 確認 C30D 數據線接於**中間** USB-C 孔（`/dev/serial/by-id/usb-WCH.CN_USB_Single_Serial_0002-if00`），N10P 接於 `0001`。
-3. 開啟電源後**靜置車體至少 10 秒**，讓 C30D 完成開機單點陀螺儀歸零。
-4. 執行 `python3 tools/preflight.py`，確認回報 `PASS` 且無其他程序佔用串口或 `/dev/video0`。
-5. 打開**統一控制台**（`https://<Orin_IP>:9443/?k=<token>`），確認 `BUILD_INFO.json` 版本與電池電壓（`>= 11.0 V`）。
-6. 啟動堆疊後檢查 `/diagnostics` 無光達車體內異物遮擋警告、靜止時 IMU 偏航角速度穩定趨近 `0`。
-7. 切換至 `TELEOP` 分頁測試按住前進／左右滿舵與**放開瞬間（`< 0.35 s`）立即煞車**及全站急停鍵，確認無誤後始可落地試跑。
-
-## 6. Docker `sim` 與 `orin` 備援指令
+## 6. 本地模擬（Docker `sim`）與容器內測試
 
 ```bash
-# 本地 sim 環境（Gazebo Harmonic + Ollama）
-docker compose --profile sim build
+# 啟動本地 Gazebo Harmonic 模擬容器
 docker compose --profile sim up -d ollama
 docker compose --profile sim run --rm r550-sim
 
-# Orin 原生異常時之容器備援（runtime 階段 + host 網路 + /dev + 平行 var）
-docker compose --profile orin up -d r550-orin
-```
-
-## 7. 開發測試與文件檢查
-
-```bash
+# 容器內執行全套單元測試、連結檢查與設定契約測試
 pytest -v tests/test_m0_workspace_and_docs.py
 pytest -v src/
 pytest -v tests/e2e/test_fullstack_seam.py
 python3 tools/check_md_links.py
-ros2 launch r550_bringup real_stack.launch.py --show-args
 docker compose --profile sim config >/dev/null
 docker compose --profile orin config >/dev/null
 ```
+
+---
+
+## 7. 現場故障排除速查表
+
+| 症狀 / 錯誤訊息 | 常見根因 | 立即處置 |
+|---|---|---|
+| 輪子完全不動，顯示 `COMMANDS_DISABLED` | 底盤馬達輸出總開關鎖定（CLI 預設 `false`） | 於 `:9443` 頂部開啟「馬達輸出」開關（架空確認安全後） |
+| 輪子不動，顯示 `IDLE_DISARMED` | 總開關已開但未按住 D-pad 或未武裝任務 | 按住 8-way D-pad 或於任務分頁點擊啟動 |
+| 急停無法解除 | 電池仍低於 `10.7 V` 遲滯門檻或底盤回授斷線 | 更換充電池或檢查 C30D 中間 USB-C 連線後再重設 |
+| 遙控頓挫「轉、直、轉、直」 | 宿主 Wi-Fi `power_save` 未關閉或訊號過弱 | 於 Orin 執行 `sudo iw dev wlan0 set power_save off` |
+| VLM 回報逾時或空白 | 模型冷載入（`~133 s`）或未拉取模型 | 確認 `timeout_sec >= 180.0` 及 `ollama list` 已拉取 `qwen3.5:0.8b` |
+| 黑泡棉窄走道建圖整張歪斜 | 斜射回波扭曲 `slam_toolbox` 掃描匹配 | 確認實車已套用 `use_scan_matching: false` 防漂移組態 |
