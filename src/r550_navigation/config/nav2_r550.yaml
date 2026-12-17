@@ -65,7 +65,9 @@ controller_server:
       inflation_cost_scaling_factor: 10.0
       use_fixed_curvature_lookahead: true
       curvature_lookahead_dist: 0.40
-      allow_reversing: false
+      # Ref: docs/adr/0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md (enable low-speed reverse path following)
+      allow_reversing: true
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-06 (Ackermann chassis cannot spin in place)
       use_rotate_to_heading: false
       max_angular_accel: 3.2
       max_robot_pose_search_dist: 1.0
@@ -96,6 +98,7 @@ local_costmap:
           clearing: true
           marking: true
           data_type: "LaserScan"
+          # Ref: docs/PHYSICAL_DEFECTS.md#PHY-04 (dark foam <0.2-0.4 m returns +inf; retain prior obstacle memory)
           inf_is_valid: false
           raytrace_max_range: 3.0
           raytrace_min_range: 0.0
@@ -134,6 +137,7 @@ global_costmap:
           clearing: true
           marking: true
           data_type: "LaserScan"
+          # Ref: docs/PHYSICAL_DEFECTS.md#PHY-04 (dark foam <0.2-0.4 m returns +inf; retain prior obstacle memory)
           inf_is_valid: false
           raytrace_max_range: 3.0
           raytrace_min_range: 0.0
@@ -154,20 +158,26 @@ planner_server:
       plugin: "nav2_smac_planner::SmacPlannerHybrid"
       downsample_costmap: false
       tolerance: 0.10
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-02 (forbid planning/reversing into unknown rear LiDAR blind-zone space)
       allow_unknown: false
       max_iterations: 200000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
-      motion_model_for_search: "DUBIN"
-      allow_reverse_expansion: false
+      # Ref: docs/adr/0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md (Reeds-Shepp forward+reverse Ackermann paths)
+      motion_model_for_search: "REEDS_SHEPP"
+      # Ref: docs/adr/0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md
+      allow_reverse_expansion: true
       angle_quantization_bins: 72
       analytic_expansion_ratio: 3.5
       analytic_expansion_max_length: 1.0
       analytic_expansion_max_cost: 200.0
       analytic_expansion_max_cost_override: false
-      minimum_turning_radius: 0.38
-      reverse_penalty: 2.0
-      change_penalty: 0.0
+      # Ref: docs/PHYSICAL_DEFECTS.md#PHY-06 (Ref: docs/REFERENCE.md#HW-STEER 1201b firmware left min turn radius 0.362 m)
+      minimum_turning_radius: 0.36
+      # Ref: docs/adr/0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md (high reverse penalty preserves forward driving in wide lanes)
+      reverse_penalty: 5.0
+      # Ref: docs/adr/0005-reeds-shepp-and-known-free-corner-reverse-maneuver.md (penalize forward/reverse gear changes)
+      change_penalty: 1.0
       non_straight_penalty: 1.2
       cost_penalty: 2.0
       retrospective_penalty: 0.015

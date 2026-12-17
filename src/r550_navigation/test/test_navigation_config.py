@@ -6,30 +6,20 @@ import ast
 import math
 import os
 import pathlib
+import re
+import shutil
 import signal
 import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from ament_index_python.packages import get_package_share_directory
-from ament_index_python.resources import get_resource, get_resources
-from geometry_msgs.msg import TransformStamped, Twist
-from lifecycle_msgs.srv import GetState
-from nav_msgs.msg import OccupancyGrid, Odometry
 import pytest
-from rcl_interfaces.srv import GetParameters
-import rclpy
-from rclpy.executors import SingleThreadedExecutor
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Imu, LaserScan
-from tf2_msgs.msg import TFMessage
-from tf2_ros import StaticTransformBroadcaster
 import yaml
 
 
 PKG_ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO_ROOT = PKG_ROOT.parent.parent
 CONFIG_DIR = PKG_ROOT / 'config'
 LAUNCH_DIR = PKG_ROOT / 'launch'
 
@@ -96,7 +86,7 @@ def test_ekf_config_invariants() -> None:
 
 
 def test_slam_toolbox_config_invariants() -> None:
-    """Online SLAM uses 0.02 m map, loop closing, and inf_is_valid: false."""
+    """Online SLAM uses 0.02 m map, anti-drift scan-matching/loop-closing defaults, and inf_is_valid: false."""
     slam = _load_yaml(CONFIG_DIR / 'slam_toolbox.yaml')
     params = slam['slam_toolbox']['ros__parameters']
 
@@ -106,23 +96,27 @@ def test_slam_toolbox_config_invariants() -> None:
     assert params['odom_frame'] == 'odom'
     assert params['base_frame'] == 'base_link'
     assert params['scan_topic'] == '/scan'
-    assert params['do_loop_closing'] is True
+    assert params['use_scan_matching'] is False
+    assert params['do_loop_closing'] is False
     assert params['inf_is_valid'] is False
     assert params['restamp_tf'] is True
     assert params['transform_timeout'] == pytest.approx(0.5)
 
 
 def test_nav2_ackermann_and_costmap_invariants() -> None:
-    """Nav2 uses Dubins SmacHybrid, non-spinning RPP, R550 footprint, and inf_is_valid: false."""
+    """Nav2 uses Reeds-Shepp SmacHybrid, non-spinning reversing RPP, R550 footprint, and inf_is_valid: false."""
     nav2 = _load_yaml(CONFIG_DIR / 'nav2_r550.yaml')
 
     planner_params = nav2['planner_server']['ros__parameters']
     assert planner_params['expected_planner_frequency'] == pytest.approx(2.0)
     planner = planner_params['GridBased']
     assert planner['plugin'] == 'nav2_smac_planner::SmacPlannerHybrid'
-    assert planner['motion_model_for_search'] == 'DUBIN'
-    assert planner['allow_reverse_expansion'] is False
-    assert planner['minimum_turning_radius'] >= 0.38
+    assert planner['motion_model_for_search'] == 'REEDS_SHEPP'
+    assert planner['allow_reverse_expansion'] is True
+    assert planner['allow_unknown'] is False
+    assert planner['minimum_turning_radius'] == pytest.approx(0.36)
+    assert planner['reverse_penalty'] == pytest.approx(5.0)
+    assert planner['change_penalty'] == pytest.approx(1.0)
 
     ctrl_params = nav2['controller_server']['ros__parameters']
     assert ctrl_params['enable_stamped_cmd_vel'] is False
@@ -130,7 +124,7 @@ def test_nav2_ackermann_and_costmap_invariants() -> None:
     rpp = ctrl_params['FollowPath']
     assert rpp['plugin'] == 'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController'
     assert rpp['use_rotate_to_heading'] is False
-    assert rpp['allow_reversing'] is False
+    assert rpp['allow_reversing'] is True
     assert rpp['transform_tolerance'] == pytest.approx(0.5)
 
     bt_params = nav2['bt_navigator']['ros__parameters']
@@ -225,20 +219,74 @@ def test_settings_schema_manifest_contract() -> None:
             assert field['label']
             assert field['type'] in valid_types
 
+    # Unified real + sim anti-drift SLAM defaults in settings_schema.yaml
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-08
+    slam_fields = {f['name']: f for f in by_id['slam_toolbox']['fields']}
+    assert slam_fields['use_scan_matching']['default'] is False
+    assert slam_fields['do_loop_closing']['default'] is False
+
+
+def test_config_ref_annotations_and_glossary_hygiene() -> None:
+    """Ticket 07 steering/SLAM params carry valid # Ref: tags and zero _Avoid_ glossary terms."""
+    nav2_text = (CONFIG_DIR / 'nav2_r550.yaml').read_text(encoding='utf-8')
+    slam_text = (CONFIG_DIR / 'slam_toolbox.yaml').read_text(encoding='utf-8')
+    schema_text = (CONFIG_DIR / 'settings_schema.yaml').read_text(encoding='utf-8')
+
+    # Required defect references from Ticket 07
+    assert 'docs/PHYSICAL_DEFECTS.md#PHY-02' in nav2_text
+    assert 'docs/PHYSICAL_DEFECTS.md#PHY-04' in nav2_text
+    assert 'docs/PHYSICAL_DEFECTS.md#PHY-06' in nav2_text
+    assert 'docs/PHYSICAL_DEFECTS.md#PHY-04' in slam_text
+    assert 'docs/PHYSICAL_DEFECTS.md#PHY-08' in slam_text
+    assert 'docs/PHYSICAL_DEFECTS.md#PHY-08' in schema_text
+
+    # Every # Ref: target in config/*.yaml must resolve to an existing repo file (and anchor if present)
+    ref_pattern = re.compile(r'#\s*Ref:\s*([^\s)#]+)(?:#([A-Za-z0-9_-]+))?')
+    for yaml_path in sorted(CONFIG_DIR.glob('*.yaml')):
+        text = yaml_path.read_text(encoding='utf-8')
+        for rel_file, anchor in ref_pattern.findall(text):
+            target = REPO_ROOT / rel_file
+            assert target.is_file(), f'Broken # Ref: {rel_file} in {yaml_path.name}'
+            if anchor:
+                doc_text = target.read_text(encoding='utf-8')
+                assert f'#{anchor}' in doc_text, f'Missing anchor #{anchor} in {rel_file}'
+
+    # Zero _Avoid_ glossary terms in src/r550_navigation/
+    glossary_path = REPO_ROOT / 'GLOSSARY.md'
+    assert glossary_path.is_file()
+    avoid_terms: list[str] = []
+    for line in glossary_path.read_text(encoding='utf-8').splitlines():
+        if line.startswith('_Avoid_:'):
+            raw = line.split(':', 1)[1]
+            avoid_terms.extend(t.strip() for t in raw.split(',') if t.strip())
+    assert avoid_terms, 'Failed to parse _Avoid_ terms from GLOSSARY.md'
+
+    for fpath in list(CONFIG_DIR.glob('*')) + list(LAUNCH_DIR.glob('*.py')) + list(
+        (PKG_ROOT / 'r550_navigation').rglob('*.py')
+    ):
+        if fpath.is_file():
+            content = fpath.read_text(encoding='utf-8')
+            for term in avoid_terms:
+                assert term not in content, f'Forbidden glossary _Avoid_ term {term!r} in {fpath}'
+
 
 def test_ament_index_settings_schema_registered() -> None:
     """r550_navigation is registered in ament_index r550_settings_schema."""
-    resources = get_resources('r550_settings_schema')
+    ament_pkg = pytest.importorskip('ament_index_python.packages')
+    ament_res = pytest.importorskip('ament_index_python.resources')
+    resources = ament_res.get_resources('r550_settings_schema')
     assert 'r550_navigation' in resources
-    content, _prefix = get_resource('r550_settings_schema', 'r550_navigation')
+    content, _prefix = ament_res.get_resource('r550_settings_schema', 'r550_navigation')
     rel_path = content.strip()
-    share_dir = pathlib.Path(get_package_share_directory('r550_navigation'))
+    share_dir = pathlib.Path(ament_pkg.get_package_share_directory('r550_navigation'))
     assert (share_dir / rel_path).is_file()
     assert (share_dir / 'settings_schema.yaml').is_file()
 
 
 def test_navigation_launch_show_args() -> None:
     """navigation.launch.py --show-args succeeds and declares required arguments."""
+    if shutil.which('ros2') is None:
+        pytest.skip('ros2 CLI unavailable on host')
     res = subprocess.run(
         ['ros2', 'launch', 'r550_navigation', 'navigation.launch.py', '--show-args'],
         capture_output=True,
@@ -252,6 +300,26 @@ def test_navigation_launch_show_args() -> None:
 
 def test_navigation_launch_live_ros_graph_and_overrides() -> None:
     """Launch EKF + SLAM + Nav2 in r550-ros2:sim, check lifecycle, services, topics, overrides."""
+    if shutil.which('ros2') is None:
+        pytest.skip('ros2 CLI unavailable on host')
+    rclpy = pytest.importorskip('rclpy')
+    TransformStamped = pytest.importorskip('geometry_msgs.msg').TransformStamped
+    GetState = pytest.importorskip('lifecycle_msgs.srv').GetState
+    nav_msgs = pytest.importorskip('nav_msgs.msg')
+    OccupancyGrid, Odometry = nav_msgs.OccupancyGrid, nav_msgs.Odometry
+    GetParameters = pytest.importorskip('rcl_interfaces.srv').GetParameters
+    SingleThreadedExecutor = pytest.importorskip('rclpy.executors').SingleThreadedExecutor
+    Node = pytest.importorskip('rclpy.node').Node
+    qos_mod = pytest.importorskip('rclpy.qos')
+    DurabilityPolicy, QoSProfile, ReliabilityPolicy = (
+        qos_mod.DurabilityPolicy,
+        qos_mod.QoSProfile,
+        qos_mod.ReliabilityPolicy,
+    )
+    sensor_msgs = pytest.importorskip('sensor_msgs.msg')
+    Imu, LaserScan = sensor_msgs.Imu, sensor_msgs.LaserScan
+    TFMessage = pytest.importorskip('tf2_msgs.msg').TFMessage
+    StaticTransformBroadcaster = pytest.importorskip('tf2_ros').StaticTransformBroadcaster
     overrides_data = {
         '/r550_base': {
             'ros__parameters': {

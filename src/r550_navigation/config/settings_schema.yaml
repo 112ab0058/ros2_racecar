@@ -77,11 +77,13 @@ groups:
       - name: use_scan_matching
         label: "啟用掃描匹配"
         type: boolean
-        default: true
+        # Ref: docs/PHYSICAL_DEFECTS.md#PHY-08
+        default: false
       - name: do_loop_closing
         label: "啟用閉環檢測"
         type: boolean
-        default: true
+        # Ref: docs/PHYSICAL_DEFECTS.md#PHY-08
+        default: false
       - name: distance_variance_penalty
         label: "里程計距離懲罰權重"
         type: number

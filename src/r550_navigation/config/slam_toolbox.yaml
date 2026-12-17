@@ -32,6 +32,7 @@ slam_toolbox:
     restamp_tf: true
     min_laser_range: 0.12
     max_laser_range: 4.0
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-04 (retain prior obstacle memory when dark foam returns +inf)
     inf_is_valid: false
     minimum_time_interval: 0.2
     transform_timeout: 0.5
@@ -40,7 +41,8 @@ slam_toolbox:
     enable_interactive_mode: false
 
     # Scan matching & loop closure (tunable for dark foam walls)
-    use_scan_matching: true
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-08 (disable scan matching by default on dark foam to prevent 9-13 deg/lap drift)
+    use_scan_matching: false
     use_scan_barycenter: true
     minimum_travel_distance: 0.10
     minimum_travel_heading: 0.10
@@ -50,7 +52,8 @@ slam_toolbox:
     link_match_minimum_response_fine: 0.1
     link_scan_maximum_distance: 1.5
     loop_search_maximum_distance: 1.5
-    do_loop_closing: true
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-08 (disable loop closing alongside scan matching to prevent false pose-graph twists)
+    do_loop_closing: false
     loop_match_minimum_chain_size: 10
     loop_match_maximum_variance_coarse: 3.0
     loop_match_minimum_response_coarse: 0.35
