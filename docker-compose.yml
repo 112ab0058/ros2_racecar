@@ -80,6 +80,7 @@ services:
       R550_VAR_DIR: /srv/projects/var
       R550_WEB_PORT: ${R550_WEB_PORT:-9443}
       R550_MONITOR_PORT: ${R550_MONITOR_PORT:-9444}
+      R550_WEB_TLS: ${R550_WEB_TLS:-false}
       OLLAMA_HOST: ${OLLAMA_HOST:-127.0.0.1:11434}
       # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:0.8b}
@@ -114,6 +115,7 @@ services:
     ipc: host
     privileged: true
     restart: unless-stopped
+    command: ["/usr/local/bin/start_orin_console.sh"]
     stdin_open: true
     tty: true
     env_file:
@@ -133,6 +135,7 @@ services:
       R550_AUTOSTART_STACK: ${R550_AUTOSTART_STACK:-false}
       R550_WEB_PORT: ${R550_WEB_PORT:-9443}
       R550_MONITOR_PORT: ${R550_MONITOR_PORT:-9444}
+      R550_WEB_TLS: ${R550_WEB_TLS:-false}
       OLLAMA_HOST: ${OLLAMA_HOST:-127.0.0.1:11434}
       # Ref: docs/PHYSICAL_DEFECTS.md#PHY-13
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:0.8b}

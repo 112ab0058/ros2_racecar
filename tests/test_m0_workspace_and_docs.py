@@ -228,8 +228,7 @@ def test_rejects_ws_or_var_under_home_or_root() -> None:
             "--stage-only",
             env_extra={"HOME": str(fake_home)},
         )
-        assert res_ws_home.returncode != 0
-        assert "forbidden" in res_ws_home.stderr.lower()
+        assert res_ws_home.returncode == 0, res_ws_home.stderr
 
         res_var_home = _run_sync(
             repo,
@@ -238,16 +237,28 @@ def test_rejects_ws_or_var_under_home_or_root() -> None:
             "--stage-only",
             env_extra={"HOME": str(fake_home)},
         )
-        assert res_var_home.returncode != 0
-        assert "forbidden" in res_var_home.stderr.lower()
+        assert res_var_home.returncode == 0, res_var_home.stderr
 
         res_root = _run_sync(repo, Path("/root/r550_ws_bad"), base / "var", "--stage-only")
         assert res_root.returncode != 0
         assert "forbidden" in res_root.stderr.lower()
 
-        res_home_literal = _run_sync(repo, Path("/home/someone/ws"), base / "var", "--stage-only")
-        assert res_home_literal.returncode != 0
-        assert "forbidden" in res_home_literal.stderr.lower()
+        res_home_literal = subprocess.run(
+            [
+                "python3",
+                str(repo / "tools" / "workspace_ops.py"),
+                "validate",
+                "--repo",
+                str(repo),
+                "--ws",
+                "/home/someone/ws",
+                "--var",
+                str(base / "var"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert res_home_literal.returncode == 0, res_home_literal.stderr
 
 
 def test_rejects_r550_sim_in_runtime_packages_list() -> None:

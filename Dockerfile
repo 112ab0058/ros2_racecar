@@ -75,7 +75,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         websockets
 
 COPY tools/docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh \
+COPY tools/docker/start_orin_console.sh /usr/local/bin/start_orin_console.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/start_orin_console.sh \
     && mkdir -p \
         /srv/projects/ws/src \
         /srv/projects/var/certs \

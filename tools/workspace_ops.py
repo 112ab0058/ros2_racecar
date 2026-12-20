@@ -34,11 +34,11 @@ def _paths_overlap(a: Path, b: Path) -> bool:
 
 
 def validate_paths(repo_raw: str, ws_raw: str, var_raw: str) -> tuple[Path, Path, Path]:
-    """Validate repo, ws, and var against overlap and forbidden home/root locations."""
+    """Validate repo, ws, and var against overlap and forbidden root/tilde locations."""
     for label, raw in (("ws", ws_raw), ("var", var_raw)):
         if raw.strip().startswith("~"):
             raise ValueError(
-                f"Forbidden {label} path ({raw}): must not reside under home or root (~)"
+                f"Forbidden {label} path ({raw}): must not use unexpanded home tilde (~)"
             )
 
     repo = _norm_path(repo_raw)
@@ -55,16 +55,15 @@ def validate_paths(repo_raw: str, ws_raw: str, var_raw: str) -> tuple[Path, Path
     if _paths_overlap(ws, var):
         raise ValueError(f"Workspace ({ws}) must not overlap or contain var directory ({var})")
 
-    forbidden_roots: list[Path] = [Path("/home"), Path("/root")]
-    home_env = os.environ.get("HOME", "").strip()
-    if home_env and home_env != "/":
-        forbidden_roots.append(_norm_path(home_env))
+    # Why: host user-space paths (/home/*, $HOME) are allowed for non-root Docker mounts,
+    # while /root stays forbidden so runtime state never lives under root's home.
+    forbidden_roots: list[Path] = [Path("/root")]
 
     for label, target in (("ws", ws), ("var", var)):
         for root in forbidden_roots:
             if _is_same_or_subpath(target, root):
                 raise ValueError(
-                    f"Forbidden {label} path ({target}): must not reside under home or root ({root})"
+                    f"Forbidden {label} path ({target}): must not reside under root ({root})"
                 )
 
     return repo, ws, var
