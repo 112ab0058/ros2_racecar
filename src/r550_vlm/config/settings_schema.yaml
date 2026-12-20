@@ -6,15 +6,18 @@ fields:
   - name: paused
     label: "暫停推論 (卸載模型前自動開啟)"
     type: boolean
+    default: true
   - name: interval_sec
     label: "推論間隔秒數 (s)"
     type: slider
     min: 0.5
     max: 60.0
     step: 0.5
+    default: 5.0
   - name: language
     label: "輸出語言"
     type: select
+    default: "Chinese - Traditional Chinese"
     options:
       - "English"
       - "French"
@@ -138,18 +141,22 @@ fields:
   - name: prompt
     label: "英文提示詞"
     type: text
+    default: "Briefly describe the scene and the main objects in 1-2 sentences."
   - name: model
     label: "模型名稱"
     type: text
+    default: "qwen3.5:0.8b"
   - name: api_base_url
     label: "OpenAI 相容 API 位址"
     type: text
+    default: "http://127.0.0.1:11434/v1"
   - name: max_tokens
     label: "最大輸出 Token 數"
     type: number
     min: 16
     max: 2048
     step: 16
+    default: 128
   - name: timeout_sec
     label: "推論逾時 (s)"
     type: number
@@ -157,15 +164,18 @@ fields:
     # Ref: docs/PHYSICAL_DEFECTS.md#PHY-12 (allow headroom above 180s cold-load default)
     max: 300.0
     step: 1.0
+    default: 180.0
   - name: max_image_size
     label: "縮圖最長邊上限 (px)"
     type: slider
     min: 160
     max: 1280
     step: 32
+    default: 640
   - name: jpeg_quality
     label: "JPEG 壓縮品質"
     type: slider
     min: 10
     max: 100
     step: 5
+    default: 85
