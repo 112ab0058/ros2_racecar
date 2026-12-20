@@ -107,13 +107,14 @@ C30D 與 N10P 採用相同 CH9102 USB-UART 晶片（`1a86:55d4`），**僅能以
 | `CUDA_IMAGE` | `nvidia/cuda:13.2.1-cudnn-runtime-ubuntu24.04` | 可調 | 對齊 JetPack 7.2 (`r39.2`) 與桌面 CUDA 13.2，避免在 `Dockerfile` 寫死小版本 | `.env` 覆寫 build arg |
 | `R550_ORIN_RUNTIME` | `nvidia` | 可調 | Jetson 原生 Docker 掛入 Tegra GPU；無 GPU toolkit 除錯可改 `runc` | `.env` |
 | `R550_DOCKER_RUNTIME` | `runc`（`sim`）/ `nvidia`（`orin`） | 可調 | 桌面 Docker Desktop 依賴 `deploy.devices` 需 `runc`，Jetson 需 `nvidia` | `.env` |
-| `R550_REPO_DIR` / `R550_WS_DIR` / `R550_VAR_DIR` | `.` / `../ws` / `../var`（容器內固定掛至 `/srv/projects/{repo,ws,var}`） | 可調掛載來源 / 容器內固定 | 外部不綁死資料夾名與帳號空間；容器內部路徑固定讓 `entrypoint` 與腳本 100% 可重現 | `.env`（宿主路徑） |
+| `R550_REPO_DIR` / `R550_WS_DIR` / `R550_VAR_DIR` | `.` / `../ws` / `../var`（宿主支援任意使用者目錄如 `~/ros2_racecar`，容器內固定掛至 `/srv/projects/{repo,ws,var}`） | 可調掛載來源 / 容器內固定 | 宿主端可自由置於任意使用者目錄；容器內部路徑固定讓 `entrypoint` 與腳本 100% 可重現 | `.env`（宿主路徑） |
 | `R550_OLLAMA_DIR` | `../var/ollama`（掛至 `/models/ollama`） | 可調來源 / 容器內固定 | 模型權重數 GB 持久化於宿主，重建容器不重下載 | `.env` |
 | `ROS_DOMAIN_ID` | `10` | 可調 | 隔離預設 `0` 避免同網域其他開發機或賽場裝置串擾 | `.env` |
 | `ROS_AUTOMATIC_DISCOVERY_RANGE` | `LOCALHOST` | **實車預設固定** | 阻斷賽場 Wi-Fi 多播探索風暴與異機節點誤連 | `.env` |
 | `RMW_IMPLEMENTATION` | `rmw_fastrtps_cpp` | **固定** | FastDDS 共享記憶體搭配 `Linger=yes`，與 Nav2 / `slam_toolbox` 最穩定相容 | `.env` |
-| `R550_WEB_PORT` | `9443` | 可調 | **操作控制台** HTTPS/WSS 專用埠，與唯讀監看台隔離 | `.env` / CLI |
-| `R550_MONITOR_PORT` | `9444` | 可調 | **唯讀監看台**獨立埠，零控制心跳不搶佔或誤觸急停 | `.env` / CLI |
+| `R550_WEB_PORT` | `9443` | 可調 | **操作控制台**專用埠（預設 HTTP/WS，與唯讀監看台隔離） | `.env` / CLI |
+| `R550_MONITOR_PORT` | `9444` | 可調 | **唯讀監看台**獨立埠（預設 HTTP/WS、免登入，含相機與 `stack.log`，零控制心跳） | `.env` / CLI |
+| `R550_WEB_TLS` | `false` | 可調 | 預設使用區域網路 HTTP/WS 免自簽憑證步驟；設為 `true` 可啟用選配 HTTPS/WSS | `.env` / CLI |
 | `R550_AUTOSTART_STACK` | `false` | **實車預設固定** | `r550-orin` 開機只待命控制台不預鎖串口與相機，等預檢通過再啟動 | `.env` |
 | `OLLAMA_MODEL` | `qwen3.5:0.8b` | 可調 | 經 Orin Nano 實測最省統一記憶體且推論穩定的輕量多模態模型 | `.env` / ROS 參數 |
 | `LLAMA_ARG_CACHE_RAM` | `0` | **實車預設固定** | 關閉 `llama.cpp` 預設最高 8192 MiB Host RAM Prompt Cache，防 Orin 記憶體耗盡 | `.env` |

@@ -26,6 +26,7 @@
 | `#PHY-13` | 2026-12-10 | `qwen3.5*` 預設思考耗盡 `128 tokens` 回傳空白與雙駐留 OOM | `reasoning_effort='none'` + `qwen3.5:0.8b` + `MAX_LOADED_MODELS=1` |
 | `#PHY-14` | 2026-12-14 | `llama.cpp`／Ollama 預設切出 8 GB Host RAM KV Cache | `LLAMA_ARG_CACHE_RAM=0` + `OLLAMA_NUM_PARALLEL=1` |
 | `#PHY-15` | 賽道幾何期 | 後軸中心不對稱偏移與 `>= 15 cm` 障礙物高度約束 | `REAR_AXLE_TO_CHASSIS_CENTER_M = 0.1045` / 模擬 `0.20 m` 隔板 |
+| `#PHY-16` | 2026-12-20 | JetPack 7.2（`r39.2` / CUDA `13.2+`）`enable-cuda-compat` CDI hook panic | `NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=enable-cuda-compat` |
 
 ---
 
@@ -105,6 +106,11 @@
 - **時間點**：車體幾何與賽道規則對齊期。
 - **物理現象與根因（Why）**：`base_link` 位於後軸中心而非車身中心，若直接將車位中心指派給 `base_link`，車頭會向前超出 `0.1045 m` 撞牆；同時舊模擬賽道將粉色停車柱建為 `0.10 m` 高，低於 `0.15 m` 光達掃描平面而成為「光達隱形障礙」。
 - **解決方案**：① 停車目標姿態沿車位朝向扣除 `REAR_AXLE_TO_CHASSIS_CENTER_M = 0.1045 m`；② 模擬賽道所有紅、綠、粉障礙物與隔板高度統一設為 `>= 0.18 m`（實作 `0.20 m`）。
+
+### `#PHY-16` JetPack 7.2 `enable-cuda-compat` CDI hook panic
+- **時間點**：2026-12-20 JetPack 7.2（L4T `r39.2` / CUDA `13.2+`）容器啟動驗證。
+- **物理現象與根因（Why）**：在 JetPack 7.2（`r39.2` / CUDA `13.2+`）搭配 `nvidia-container-toolkit` 產生 CDI 規格時，預設啟用的 `enable-cuda-compat` hook 在啟動 GPU 容器階段會觸發 panic，導致 `r550-orin` 或 `ollama` 無法啟動。
+- **解決方案**：① 自動 CDI 刷新：將 `NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=enable-cuda-compat` 寫入 `/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env`，移除舊的 `/var/run/cdi/nvidia.yaml` 後重啟 `nvidia-cdi-refresh.service`；② 手動產生 CDI 規格：執行 `sudo nvidia-ctk cdi generate --disable-hook enable-cuda-compat --output=/etc/cdi/nvidia.yaml`（完整指令見 [RUNBOOK.md](RUNBOOK.md)）。
 
 ---
 

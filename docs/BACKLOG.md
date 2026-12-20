@@ -17,8 +17,7 @@
 - **動機與邊界**：目前主體已將**視覺語言旁路**（`r550_vlm`）修復為預設 `qwen3.5:0.8b`、`180 s` 逾時、`reasoning_effort='none'` 及失敗顯式回報。進階互動功能不影響自動繞場，留待主體穩定後獨立補齊。
 - **預計範圍**：
   1. 新增 `std_srvs/Trigger` 服務 `/vlm/trigger_once` 與前端「單次立即分析」按鈕（維持 `paused=true` 下按需抽檢一幀）；
-  2. 新增診斷端點優先探測 OpenAI 標準 `GET /v1/models`（維持後端無關，相容 Ollama 與未來 `llama-server`），於界面顯示「節點在線／相機串流／推論後端／目標模型就緒」四項燈號；
-  3. 提供堆疊背景日誌（`var/logs/stack.log`）尾部檢視端點與遮罩過濾。
+  2. 新增診斷端點優先探測 OpenAI 標準 `GET /v1/models`（維持後端無關，相容 Ollama 與未來 `llama-server`），於界面顯示「節點在線／相機串流／推論後端／目標模型就緒」四項燈號。
 
 ---
 
