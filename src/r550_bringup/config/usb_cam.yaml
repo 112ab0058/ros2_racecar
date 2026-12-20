@@ -1,6 +1,8 @@
 # Official ros-jazzy-usb-cam parameters for C70 1280x720 MJPEG camera.
 # Ref: docs/REFERENCE.md#HW-USB (C70 /dev/video0 1280x720 MJPEG ~30 fps)
-# Raw MJPEG avoids CPU decode/re-encode overhead; real_stack.launch.py remaps
+# mjpeg2rgb decodes MJPEG frames into rgb8 so image_transport/compressed publishes
+# valid JPEG frames (raw_mjpeg embeds raw JPEG bytes inside a yuv422 buffer and
+# renders solid green downstream). real_stack.launch.py remaps
 # image_raw/compressed -> /camera/image/compressed and camera_info -> /camera/camera_info.
 /**:
   ros__parameters:
@@ -8,7 +10,7 @@
     framerate: 30.0
     io_method: "mmap"
     frame_id: "camera_optical_frame"
-    pixel_format: "raw_mjpeg"
+    pixel_format: "mjpeg2rgb"
     av_device_format: "YUV422P"
     image_width: 1280
     image_height: 720
