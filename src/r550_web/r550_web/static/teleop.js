@@ -216,11 +216,13 @@ export function initTeleopTab(container, ctx) {
     const res = await ctx.api("POST", "/api/stack/start", {});
     stackMsg.textContent = res.ok ? `已啟動 PID=${res.pid}` : `啟動拒絕: ${res.message || res.error}`;
     refreshPreflight();
+    if (ctx.onStackChanged) ctx.onStackChanged();
   });
   container.querySelector("#stack-stop-btn").addEventListener("click", async () => {
     const res = await ctx.api("POST", "/api/stack/stop", {});
     stackMsg.textContent = res.stopped ? "已關閉車載系統並釋放硬體" : "車載系統未啟動";
     refreshPreflight();
+    if (ctx.onStackChanged) ctx.onStackChanged();
   });
 
   refreshPreflight();

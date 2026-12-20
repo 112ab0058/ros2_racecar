@@ -29,6 +29,7 @@ let rttMs = null;
 let latestControlMode = "IDLE";
 let latestStrictHold = true;
 let latestCommandsEnabled = false;
+let lastStackRunning = null;
 
 function sendControl(payload) {
   if (controlWs && controlWs.readyState === WebSocket.OPEN) {
@@ -37,10 +38,17 @@ function sendControl(payload) {
 }
 
 const tabs = {};
+
+function reloadSchemas() {
+  if (tabs.settings && tabs.settings.reload) tabs.settings.reload();
+  if (tabs.vlm && tabs.vlm.reload) tabs.vlm.reload();
+}
+
 const ctx = {
   api,
   sendControl,
   refreshTelemetrySubscription,
+  onStackChanged: reloadSchemas,
 };
 
 function updateTopbar(status) {
@@ -109,8 +117,13 @@ function updateTopbar(status) {
   const wz = safety.cmd_wz ?? odom.wz ?? 0;
   document.getElementById("chip-vel").innerHTML = `速度 <b>${Number(vx).toFixed(2)} / ${Number(wz).toFixed(2)}</b>`;
   const chipStack = document.getElementById("chip-stack");
-  chipStack.className = `chip ${stack.running ? "good" : ""}`;
-  chipStack.innerHTML = `車載系統 <b>${stack.running ? "運行中" : "未啟動"}</b>`;
+  const stackRunning = Boolean(stack.running);
+  chipStack.className = `chip ${stackRunning ? "good" : ""}`;
+  chipStack.innerHTML = `車載系統 <b>${stackRunning ? "運行中" : "未啟動"}</b>`;
+  if (lastStackRunning !== null && lastStackRunning !== stackRunning) {
+    reloadSchemas();
+  }
+  lastStackRunning = stackRunning;
 }
 
 function updateRtt(ms) {
@@ -190,6 +203,9 @@ for (const btn of document.querySelectorAll(".tab-btn")) {
     }
     if (activeTab !== "teleop" && tabs.teleop.releaseAll) {
       tabs.teleop.releaseAll();
+    }
+    if (tabs[activeTab] && tabs[activeTab].reload) {
+      tabs[activeTab].reload();
     }
     refreshTelemetrySubscription();
   });

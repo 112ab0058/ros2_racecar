@@ -36,9 +36,22 @@ export function readGroupValues(card, group) {
   for (const f of group.fields || []) {
     const input = card.querySelector(`[data-field="${CSS.escape(f.name)}"]`);
     if (!input) continue;
-    if (f.type === "boolean") out[f.name] = Boolean(input.checked);
-    else if (f.type === "number" || f.type === "slider") out[f.name] = Number(input.value);
-    else out[f.name] = input.value;
+    if (f.type === "boolean") {
+      out[f.name] = Boolean(input.checked);
+    } else if (f.type === "number" || f.type === "slider") {
+      const raw = input.value.trim();
+      if (raw === "") continue;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) continue;
+      out[f.name] = num;
+    } else if (f.type === "select") {
+      if (input.value === "") continue;
+      out[f.name] = input.value;
+    } else {
+      // Why: never let a blank text input from an unloaded/offline form overwrite a live ROS param with "".
+      if (input.value === "" && f.value == null) continue;
+      out[f.name] = input.value;
+    }
   }
   return out;
 }
@@ -46,6 +59,10 @@ export function readGroupValues(card, group) {
 export function bindSchemaActions(card, group, ctx, msgEl, { onApply, onReload } = {}) {
   card.querySelector('[data-act="apply"]').addEventListener("click", async () => {
     const values = readGroupValues(card, group);
+    if (!Object.keys(values).length) {
+      msgEl.textContent = `無可套用的有效參數 (${group.node})`;
+      return;
+    }
     const res = await ctx.api("POST", "/api/settings/apply", {
       node: group.node,
       values,
@@ -56,9 +73,14 @@ export function bindSchemaActions(card, group, ctx, msgEl, { onApply, onReload }
       : `套用失敗: ${res.message || JSON.stringify(res.results)}`;
   });
   card.querySelector('[data-act="save"]').addEventListener("click", async () => {
+    const values = readGroupValues(card, group);
+    if (!Object.keys(values).length) {
+      msgEl.textContent = `無可儲存的有效參數 (${group.node})`;
+      return;
+    }
     const res = await ctx.api("POST", "/api/settings/save", {
       node: group.node,
-      values: readGroupValues(card, group),
+      values,
     });
     msgEl.textContent = res.ok ? `已儲存預設至 ${res.overrides_path}` : "儲存失敗";
   });

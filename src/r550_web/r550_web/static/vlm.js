@@ -11,10 +11,12 @@ export function initVlmTab(container, ctx) {
       <div class="row" style="justify-content:space-between;">
         <h3 style="margin:0;">AI 畫面辨識 (r550_vlm)</h3>
         <div class="row">
+          <button id="vlm-reload" class="btn" type="button">重新整理參數</button>
           <button id="vlm-toggle-paused" class="btn btn-primary" type="button">啟用辨識</button>
           <button id="vlm-unload" class="btn btn-warn" type="button">卸載模型</button>
         </div>
       </div>
+      <div class="mono" style="margin-top:6px;color:var(--muted);">提示：首次啟用需冷載入模型至 GPU（約 2–4 分鐘），完成後每張推論約 1–3 秒。</div>
       <div id="vlm-msg" class="mono" style="margin-top:6px;"></div>
     </div>
 
@@ -112,7 +114,9 @@ export function initVlmTab(container, ctx) {
       });
       if (res.ok) {
         updateToggleButton(nextPaused);
-        msgEl.textContent = nextPaused ? "已暫停辨識" : "已啟用辨識";
+        msgEl.textContent = nextPaused
+          ? "已暫停辨識"
+          : "已啟用辨識（若模型尚未載入，首次推論約需 2–4 分鐘冷載入）";
       } else {
         msgEl.textContent = `切換失敗: ${res.message || res.error || JSON.stringify(res.results)}`;
       }
@@ -120,6 +124,8 @@ export function initVlmTab(container, ctx) {
       toggleBtn.disabled = false;
     }
   });
+
+  container.querySelector("#vlm-reload").addEventListener("click", loadVlmSchema);
 
   container.querySelector("#vlm-unload").addEventListener("click", async () => {
     const res = await ctx.api("POST", "/api/vlm/unload", {});
