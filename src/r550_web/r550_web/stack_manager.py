@@ -31,6 +31,9 @@ DEFAULT_REAL_LAUNCH = ("ros2", "launch", "r550_bringup", "real_stack.launch.py")
 DEFAULT_SIM_LAUNCH = ("ros2", "launch", "r550_bringup", "sim_stack.launch.py")
 # Ref: docs/REFERENCE.md#HW-STEER (CLI launch keeps enable_commands=false; web-console launch enables motor output by default unless overridden)
 WEB_DEFAULT_ENABLE_COMMANDS = True
+DEFAULT_LOG_TAIL_LINES = 120
+MAX_LOG_TAIL_LINES = 500
+DEFAULT_LOG_TAIL_BYTES = 32768
 
 
 def _default_user() -> str:
@@ -666,6 +669,60 @@ class StackManager:
         if log_fh is not None:
             log_fh.close()
         return {"ok": True, "stopped": True, "name": bag_name}
+
+    def read_stack_log_tail(
+        self,
+        max_lines: int = DEFAULT_LOG_TAIL_LINES,
+        max_bytes: int = DEFAULT_LOG_TAIL_BYTES,
+    ) -> dict[str, Any]:
+        """Safely read the tail of `<var_dir>/logs/stack.log` without raising on missing files."""
+        safe_lines = (
+            DEFAULT_LOG_TAIL_LINES
+            if isinstance(max_lines, bool) or not isinstance(max_lines, int)
+            else max(1, min(MAX_LOG_TAIL_LINES, max_lines))
+        )
+        safe_bytes = (
+            DEFAULT_LOG_TAIL_BYTES
+            if isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
+            else max(1, max_bytes)
+        )
+        log_path = self.var_dir / "logs" / "stack.log"
+        empty = {
+            "exists": False,
+            "path": str(log_path),
+            "lines": [],
+            "text": "",
+            "size_bytes": 0,
+            "mtime": None,
+        }
+        try:
+            st = log_path.stat()
+            if not log_path.is_file():
+                return empty
+            size_bytes = int(st.st_size)
+            mtime = float(st.st_mtime)
+            start_pos = max(0, size_bytes - safe_bytes)
+            with log_path.open("rb") as fh:
+                if start_pos > 0:
+                    fh.seek(start_pos)
+                chunk = fh.read(safe_bytes)
+        except OSError:
+            return empty
+
+        decoded = chunk.decode("utf-8", errors="replace")
+        all_lines = decoded.splitlines()
+        # Why: Seeking by byte offset can land mid-line or mid-UTF-8 sequence; drop the partial leading line.
+        if start_pos > 0 and len(all_lines) > 1:
+            all_lines = all_lines[1:]
+        tail_lines = all_lines[-safe_lines:] if all_lines else []
+        return {
+            "exists": True,
+            "path": str(log_path),
+            "lines": tail_lines,
+            "text": "\n".join(tail_lines),
+            "size_bytes": size_bytes,
+            "mtime": mtime,
+        }
 
     def list_bags(self) -> list[dict[str, Any]]:
         bags_dir = self.var_dir / "bags"

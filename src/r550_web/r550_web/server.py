@@ -1,4 +1,4 @@
-"""FastAPI + Uvicorn TLS server for R550 Unified Web Console (:9443)."""
+"""FastAPI + Uvicorn server for R550 Control Console (:9443) and Telemetry Monitor (:9444)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 import itertools
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import time
@@ -31,20 +32,32 @@ from .certs import CertManager
 from .host_metrics import HostMetricsCollector
 from .ros_bridge import RosBridge
 from .schema_registry import SchemaRegistry
-from .stack_manager import StackManager
+from .stack_manager import DEFAULT_LOG_TAIL_LINES, MAX_LOG_TAIL_LINES, StackManager
 
 LOGGER = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # Ref: docs/REFERENCE.md#ENV-CONFIG
 DEFAULT_WEB_HOST = "0.0.0.0"
-# Ref: docs/REFERENCE.md#ENV-CONFIG (Control Console HTTPS/WSS port)
+# Ref: docs/REFERENCE.md#ENV-CONFIG (Control Console port; plain HTTP/WS by default, TLS opt-in)
 DEFAULT_WEB_PORT = 9443
+# Ref: docs/REFERENCE.md#ENV-CONFIG (TLS opt-in; default plain HTTP/WS)
+DEFAULT_WEB_TLS = False
 # Ref: docs/REFERENCE.md#ENV-CONFIG (Read-only Telemetry Monitor HTTP/WS port)
 DEFAULT_MONITOR_PORT = 9444
 # Ref: docs/REFERENCE.md#ENV-CONFIG (Read-only monitor push cadence)
 MONITOR_STATUS_INTERVAL_SEC = 0.5
 MONITOR_NAV_INTERVAL_SEC = 0.5
+MONITOR_LOG_POLL_INTERVAL_SEC = 0.5
+MONITOR_MIN_IMAGE_FPS = 1.0
+MONITOR_MAX_IMAGE_FPS = 5.0
+MONITOR_DEFAULT_IMAGE_TOPIC = "/camera/image/compressed"
+# Why: Restrict read-only monitor camera subscriptions to approved preview topics so
+# unauthenticated spectators cannot force arbitrary ROS topic subscriptions.
+MONITOR_ALLOWED_IMAGE_TOPICS = frozenset({
+    "/camera/image/compressed",
+    "/hsv/debug/compressed",
+})
 
 _MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -112,10 +125,17 @@ def _install_token_redaction(token: str) -> None:
         logging.getLogger(name).addFilter(filt)
 
 
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def create_app(
     *,
     token: str,
-    cert_manager: CertManager,
+    cert_manager: CertManager | None = None,
     stack_manager: StackManager,
     schema_registry: SchemaRegistry,
     ros_bridge: RosBridge,
@@ -126,13 +146,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        cert_manager.start_monitor()
+        if cert_manager is not None:
+            cert_manager.start_monitor()
         try:
             yield
         finally:
-            cert_manager.stop_monitor()
+            if cert_manager is not None:
+                cert_manager.stop_monitor()
 
-    app = FastAPI(title="R550 Unified Web Console", lifespan=lifespan)
+    app = FastAPI(title="R550 Control Console", lifespan=lifespan)
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Any) -> Response:
@@ -161,6 +183,11 @@ def create_app(
 
     @app.get("/ca.crt")
     async def download_ca_cert() -> FileResponse:
+        if cert_manager is None:
+            raise HTTPException(
+                status_code=404,
+                detail="TLS is disabled; CA certificate unavailable",
+            )
         return FileResponse(
             path=str(cert_manager.ca_crt),
             media_type="application/x-x509-ca-cert",
@@ -753,16 +780,42 @@ def create_monitor_app(
         nav_snap = ros_bridge.get_nav_snapshot(last_map_rev=-1)
         return JSONResponse(content=nav_snap, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/monitor/logs")
+    async def monitor_logs(lines: int = DEFAULT_LOG_TAIL_LINES) -> JSONResponse:
+        clamped = max(1, min(MAX_LOG_TAIL_LINES, lines))
+        payload = await asyncio.to_thread(stack_manager.read_stack_log_tail, max_lines=clamped)
+        return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
     @app.websocket("/ws/monitor")
     async def ws_monitor(websocket: WebSocket) -> None:
         # Why: Read-only monitor WS accepts connections without console_token and
         # never notifies ControlSupervisor on connect/disconnect.
         await websocket.accept()
-        subs: set[str] = {"status", "map", "scan", "path", "vlm"}
+        subs: set[str] = {"status", "map", "scan", "path", "vlm", "logs"}
+        image_topic: str = MONITOR_DEFAULT_IMAGE_TOPIC
+        watched_topic: str | None = None
+        image_fps: float = 2.0
+        log_lines: int = DEFAULT_LOG_TAIL_LINES
+        last_img_seq = 0
+        last_img_sent = 0.0
         last_status_sent = 0.0
         last_nav_sent = 0.0
+        last_log_poll = 0.0
+        last_log_sig: tuple[bool, int, float | None] | None = None
         last_map_rev = -1
         last_vlm_rev = -1
+
+        def _update_watch(new_subs: set[str], new_topic: str | None) -> None:
+            nonlocal watched_topic, last_img_seq
+            wants_img = "camera" in new_subs and new_topic in MONITOR_ALLOWED_IMAGE_TOPICS
+            desired = new_topic if wants_img else None
+            if desired != watched_topic:
+                if watched_topic:
+                    ros_bridge.unregister_image_watch(watched_topic)
+                if desired:
+                    ros_bridge.register_image_watch(desired)
+                watched_topic = desired
+                last_img_seq = 0
 
         try:
             while True:
@@ -774,6 +827,21 @@ def create_monitor_app(
                         if isinstance(raw_streams, list):
                             subs = {str(s) for s in raw_streams}
                             last_map_rev = -1
+                            last_log_sig = None
+                        if "image_topic" in msg:
+                            cand_topic = str(msg.get("image_topic", "")).strip()
+                            image_topic = cand_topic if cand_topic in MONITOR_ALLOWED_IMAGE_TOPICS else ""
+                        if "image_fps" in msg:
+                            raw_fps = msg.get("image_fps")
+                            if isinstance(raw_fps, (int, float)) and not isinstance(raw_fps, bool):
+                                fps_val = float(raw_fps)
+                                if math.isfinite(fps_val):
+                                    image_fps = max(MONITOR_MIN_IMAGE_FPS, min(MONITOR_MAX_IMAGE_FPS, fps_val))
+                        if "log_lines" in msg:
+                            raw_lines = msg.get("log_lines")
+                            if isinstance(raw_lines, int) and not isinstance(raw_lines, bool):
+                                log_lines = max(1, min(MAX_LOG_TAIL_LINES, raw_lines))
+                        _update_watch(subs, image_topic)
                 except asyncio.TimeoutError:
                     pass
                 except (ValueError, TypeError):
@@ -798,10 +866,35 @@ def create_monitor_app(
                         await websocket.send_text(
                             json.dumps({"type": "vlm", "rev": vlm_rev, "items": vlm_items})
                         )
+
+                if "logs" in subs and (now - last_log_poll) >= MONITOR_LOG_POLL_INTERVAL_SEC:
+                    last_log_poll = now
+                    log_payload = await asyncio.to_thread(
+                        stack_manager.read_stack_log_tail,
+                        max_lines=log_lines,
+                    )
+                    sig = (
+                        bool(log_payload.get("exists")),
+                        int(log_payload.get("size_bytes", 0)),
+                        log_payload.get("mtime"),
+                    )
+                    if sig != last_log_sig:
+                        last_log_sig = sig
+                        await websocket.send_text(json.dumps({"type": "logs", **log_payload}))
+
+                if watched_topic and (now - last_img_sent) >= (1.0 / image_fps):
+                    img_frame = ros_bridge.get_latest_image(watched_topic, last_seq=last_img_seq)
+                    if img_frame is not None:
+                        last_img_seq = img_frame["seq"]
+                        last_img_sent = now
+                        await websocket.send_text(json.dumps(img_frame))
         except WebSocketDisconnect:
             pass
         except Exception as exc:
             LOGGER.debug("Monitor WS closed: %s", exc)
+        finally:
+            if watched_topic:
+                ros_bridge.unregister_image_watch(watched_topic)
 
     return app
 
@@ -839,7 +932,13 @@ def _parse_args(args: list[str] | None = None) -> tuple[argparse.Namespace, list
         "--port",
         type=int,
         default=int(os.environ.get("R550_WEB_PORT", str(DEFAULT_WEB_PORT))),
-        help="Control Console HTTPS/WSS listen port (default: R550_WEB_PORT or 9443)",
+        help="Control Console listen port (default: R550_WEB_PORT or 9443)",
+    )
+    parser.add_argument(
+        "--tls",
+        action="store_true",
+        default=_parse_bool_env("R550_WEB_TLS", DEFAULT_WEB_TLS),
+        help="Enable HTTPS/WSS on Control Console port (default: R550_WEB_TLS or false)",
     )
     parser.add_argument(
         "--monitor-port",
@@ -870,13 +969,14 @@ def main(args: list[str] | None = None) -> int:
     port = int(parsed.port)
     monitor_port = int(parsed.monitor_port)
     host = str(parsed.host)
+    tls = bool(parsed.tls)
     var_dir = Path(parsed.var_dir)
     ws_dir = Path(parsed.ws_dir)
 
     certs_dir = var_dir / "certs"
     token = ensure_token(certs_dir)
     _install_token_redaction(token)
-    cert_manager = CertManager(certs_dir)
+    cert_manager = CertManager(certs_dir) if tls else None
     stack_manager = StackManager(ws_dir=ws_dir, var_dir=var_dir)
     schema_registry = SchemaRegistry(var_dir=var_dir)
     host_metrics = HostMetricsCollector()
@@ -903,8 +1003,10 @@ def main(args: list[str] | None = None) -> int:
         host_metrics=host_metrics,
     )
 
+    scheme = "https" if tls else "http"
     LOGGER.info(
-        "R550 Control Console listening on https://%s:%d (token stored in %s/console_token)",
+        "R550 Control Console listening on %s://%s:%d (get token: cat %s/console_token)",
+        scheme,
         host,
         port,
         certs_dir,
@@ -915,13 +1017,15 @@ def main(args: list[str] | None = None) -> int:
         monitor_port,
     )
 
-    console_config = uvicorn.Config(
-        app,
-        host=host,
-        port=port,
-        log_level="info",
-        ssl_context_factory=lambda _cfg, _default: cert_manager.ssl_context,
-    )
+    console_kwargs: dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "log_level": "info",
+    }
+    if cert_manager is not None:
+        console_kwargs["ssl_context_factory"] = lambda _cfg, _default: cert_manager.ssl_context
+
+    console_config = uvicorn.Config(app, **console_kwargs)
     monitor_config = uvicorn.Config(
         monitor_app,
         host=host,

@@ -29,6 +29,11 @@ const KEY_TO_ACTION = {
 };
 
 export function initTeleopTab(container, ctx) {
+  const caLinkHtml =
+    window.location.protocol === "https:"
+      ? '<a class="btn" href="/ca.crt">下載 CA 憑證</a>'
+      : "";
+
   container.innerHTML = `
     <div class="card">
       <div class="row" style="justify-content:space-between; margin-bottom:8px;">
@@ -55,12 +60,12 @@ export function initTeleopTab(container, ctx) {
 
     <div class="card">
       <div class="row" style="justify-content:space-between;">
-        <h3 style="margin:0;">ROS 堆疊生命週期 &amp; 硬體預檢</h3>
+        <h3 style="margin:0;">車載系統啟停 &amp; 硬體檢查</h3>
         <div class="row">
-          <a class="btn" href="/ca.crt">下載 CA 憑證</a>
-          <button id="preflight-btn" class="btn" type="button">重新預檢</button>
-          <button id="stack-start-btn" class="btn btn-success" type="button">啟動 ROS 堆疊</button>
-          <button id="stack-stop-btn" class="btn btn-danger" type="button">關閉全部節點</button>
+          ${caLinkHtml}
+          <button id="preflight-btn" class="btn" type="button">重新檢查</button>
+          <button id="stack-start-btn" class="btn btn-success" type="button">啟動車載系統</button>
+          <button id="stack-stop-btn" class="btn btn-danger" type="button">關閉車載系統</button>
         </div>
       </div>
       <div id="stack-msg" class="mono" style="margin-top:8px;"></div>
@@ -214,7 +219,7 @@ export function initTeleopTab(container, ctx) {
   });
   container.querySelector("#stack-stop-btn").addEventListener("click", async () => {
     const res = await ctx.api("POST", "/api/stack/stop", {});
-    stackMsg.textContent = res.stopped ? "已關閉全部節點並釋放硬體" : "堆疊未運行";
+    stackMsg.textContent = res.stopped ? "已關閉車載系統並釋放硬體" : "車載系統未啟動";
     refreshPreflight();
   });
 

@@ -16,11 +16,6 @@
       font-size: 0.9rem;
       white-space: nowrap;
     }
-    .mon-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 12px;
-    }
     .mon-kv {
       display: grid;
       grid-template-columns: auto 1fr;
@@ -85,7 +80,7 @@
       <span id="mon-chip-ws" class="chip">監看連線 <b>連線中</b></span>
       <span id="mon-chip-batt" class="chip">電池 <b>-- V</b></span>
       <span id="mon-chip-vel" class="chip">速度 <b>0.00 / 0.00</b></span>
-      <span id="mon-chip-stack" class="chip">堆疊 <b>--</b></span>
+      <span id="mon-chip-stack" class="chip">車載系統 <b>--</b></span>
       <span id="mon-chip-ros" class="chip">ROS 健康 <b>UNKNOWN</b></span>
     </div>
   </header>
@@ -134,14 +129,16 @@
         <dt>活躍節點 (<span id="mon-node-count">0</span>)</dt>
         <dd><ul id="mon-node-list" class="mon-list"></ul></dd>
       </div>
-      <table class="mon-diag-table">
-        <thead>
-          <tr><th>項目</th><th>狀態</th><th>訊息</th><th>更新 (s)</th></tr>
-        </thead>
-        <tbody id="mon-diag-body">
-          <tr><td colspan="4" class="banner-sub">尚無 /diagnostics 資料</td></tr>
-        </tbody>
-      </table>
+      <div class="table-scroll">
+        <table class="mon-diag-table">
+          <thead>
+            <tr><th>項目</th><th>狀態</th><th>訊息</th><th>更新 (s)</th></tr>
+          </thead>
+          <tbody id="mon-diag-body">
+            <tr><td colspan="4" class="banner-sub">尚無 /diagnostics 資料</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section class="card" style="margin-top:12px;">
@@ -150,7 +147,41 @@
     </section>
 
     <section class="card" style="margin-top:12px;">
-      <h3>視覺語言旁路最新觀察（唯讀）</h3>
+      <h3>即時相機畫面</h3>
+      <div class="mon-controls">
+        <label class="row" style="gap:4px;">
+          <input id="mon-cam-enable" type="checkbox" />
+          <span>啟用畫面</span>
+        </label>
+        <select id="mon-cam-topic" aria-label="相機來源">
+          <option value="/camera/image/compressed">原始相機 (/camera/image/compressed)</option>
+          <option value="/hsv/debug/compressed">HSV 偵測 (/hsv/debug/compressed)</option>
+        </select>
+        <select id="mon-cam-fps" aria-label="影像更新率">
+          <option value="1">1 FPS</option>
+          <option value="2" selected>2 FPS</option>
+          <option value="5">5 FPS</option>
+        </select>
+      </div>
+      <img id="mon-cam-img" class="cam-preview" alt="即時相機畫面" hidden />
+      <div id="mon-cam-status" class="mon-cam-placeholder">未啟用相機串流（唯讀按需訂閱）</div>
+    </section>
+
+    <section class="card" style="margin-top:12px;">
+      <h3>即時終端輸出 (stack.log)</h3>
+      <div class="mon-controls">
+        <label class="row" style="gap:4px;">
+          <input id="mon-log-autoscroll" type="checkbox" checked />
+          <span>自動捲動</span>
+        </label>
+        <button id="mon-log-refresh" type="button" class="btn">重新整理</button>
+        <span id="mon-log-meta" class="banner-sub"></span>
+      </div>
+      <pre id="mon-log-view" class="mon-log mono">載入中...</pre>
+    </section>
+
+    <section class="card" style="margin-top:12px;">
+      <h3>AI 畫面辨識最新結果（唯讀）</h3>
       <div id="mon-vlm-list" class="banner-sub">尚無觀察紀錄</div>
     </section>
   </main>

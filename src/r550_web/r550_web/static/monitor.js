@@ -9,6 +9,8 @@ const FOOTPRINT = [
   [-0.031, 0.095],
 ];
 
+const DEFAULT_LOG_LINES = 120;
+
 let latestMap = null;
 let monitorWs = null;
 
@@ -69,7 +71,7 @@ function updateStatus(payload) {
 
   const chipStack = document.getElementById("mon-chip-stack");
   chipStack.className = `chip ${stack.running ? "good" : ""}`;
-  chipStack.innerHTML = `堆疊 <b>${stack.running ? "運行中" : "停止"}</b>`;
+  chipStack.innerHTML = `車載系統 <b>${stack.running ? "運行中" : "停止"}</b>`;
 
   document.getElementById("mon-safety").textContent = hasSafety ? mode : "離線";
   document.getElementById("mon-motor").textContent = commandsEnabled ? "啟用" : "鎖定";
@@ -279,17 +281,114 @@ function renderMap(nav) {
   }
 }
 
+function updateImage(frame) {
+  const img = document.getElementById("mon-cam-img");
+  const statusEl = document.getElementById("mon-cam-status");
+  if (!img || !frame || !frame.data_b64) return;
+  const rawFmt = String(frame.format || "jpeg").toLowerCase();
+  const mimeSub = rawFmt.includes("png") ? "png" : "jpeg";
+  img.src = `data:image/${mimeSub};base64,${frame.data_b64}`;
+  img.hidden = false;
+  if (statusEl) {
+    statusEl.textContent = `${frame.topic || ""} · seq #${frame.seq ?? 0}`;
+  }
+}
+
+function updateLogs(payload) {
+  const view = document.getElementById("mon-log-view");
+  const meta = document.getElementById("mon-log-meta");
+  const autoscroll = document.getElementById("mon-log-autoscroll");
+  if (!view) return;
+  if (!payload || !payload.exists) {
+    view.textContent = "尚無 stack.log 紀錄檔";
+    if (meta) meta.textContent = "";
+    return;
+  }
+  const text = payload.text || "";
+  view.textContent = text || "(stack.log 目前為空)";
+  if (meta) {
+    const kb = (Number(payload.size_bytes || 0) / 1024).toFixed(1);
+    const lineCount = Array.isArray(payload.lines) ? payload.lines.length : 0;
+    meta.textContent = `${lineCount} 行 · ${kb} KiB`;
+  }
+  if (autoscroll && autoscroll.checked) {
+    view.scrollTop = view.scrollHeight;
+  }
+}
+
+function sendSubscribe() {
+  if (!monitorWs || monitorWs.readyState !== WebSocket.OPEN) return;
+  const camEnable = document.getElementById("mon-cam-enable");
+  const camTopic = document.getElementById("mon-cam-topic");
+  const camFps = document.getElementById("mon-cam-fps");
+  const camImg = document.getElementById("mon-cam-img");
+  const camStatus = document.getElementById("mon-cam-status");
+
+  const streams = ["status", "map", "scan", "path", "vlm", "logs"];
+  const wantCam = Boolean(camEnable && camEnable.checked);
+  if (wantCam) {
+    streams.push("camera");
+    if (camStatus && camImg && camImg.hidden) {
+      camStatus.textContent = `等待 ${camTopic ? camTopic.value : ""} 畫面...`;
+    }
+  } else {
+    if (camImg) {
+      camImg.hidden = true;
+      camImg.removeAttribute("src");
+    }
+    if (camStatus) {
+      camStatus.textContent = "未啟用相機串流（唯讀按需訂閱）";
+    }
+  }
+
+  monitorWs.send(
+    JSON.stringify({
+      type: "subscribe",
+      streams,
+      image_topic: camTopic ? camTopic.value : "/camera/image/compressed",
+      image_fps: camFps ? Number(camFps.value) : 2,
+      log_lines: DEFAULT_LOG_LINES,
+    }),
+  );
+}
+
+async function refreshLogs() {
+  try {
+    const resp = await fetch(`/api/monitor/logs?lines=${DEFAULT_LOG_LINES}`, { cache: "no-store" });
+    if (resp.ok) {
+      updateLogs(await resp.json());
+    }
+  } catch (_err) {
+    // WebSocket loop will retry automatically.
+  }
+}
+
+function wireControls() {
+  for (const id of ["mon-cam-enable", "mon-cam-topic", "mon-cam-fps"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", sendSubscribe);
+  }
+  const refreshBtn = document.getElementById("mon-log-refresh");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", refreshLogs);
+  }
+}
+
 async function bootstrap() {
   try {
-    const [snapResp, mapResp] = await Promise.all([
+    const [snapResp, mapResp, logResp] = await Promise.all([
       fetch("/api/monitor/snapshot", { cache: "no-store" }),
       fetch("/api/monitor/map", { cache: "no-store" }),
+      fetch(`/api/monitor/logs?lines=${DEFAULT_LOG_LINES}`, { cache: "no-store" }),
     ]);
     if (snapResp.ok) {
       updateStatus(await snapResp.json());
     }
     if (mapResp.ok) {
       renderMap(await mapResp.json());
+    }
+    if (logResp.ok) {
+      updateLogs(await logResp.json());
     }
   } catch (_err) {
     // WebSocket loop will retry automatically.
@@ -304,7 +403,7 @@ function connectWs() {
   monitorWs.onopen = () => {
     chipWs.className = "chip good";
     chipWs.innerHTML = "監看連線 <b>已連線 (唯讀)</b>";
-    monitorWs.send(JSON.stringify({ type: "subscribe", streams: ["status", "map", "scan", "path", "vlm"] }));
+    sendSubscribe();
   };
 
   monitorWs.onmessage = (ev) => {
@@ -313,6 +412,8 @@ function connectWs() {
       if (msg.type === "status") updateStatus(msg);
       else if (msg.type === "nav") renderMap(msg);
       else if (msg.type === "vlm") updateVlm(msg.items || []);
+      else if (msg.type === "image") updateImage(msg);
+      else if (msg.type === "logs") updateLogs(msg);
     } catch (_err) {
       // Ignore malformed frames.
     }
@@ -325,5 +426,6 @@ function connectWs() {
   };
 }
 
+wireControls();
 bootstrap();
 connectWs();

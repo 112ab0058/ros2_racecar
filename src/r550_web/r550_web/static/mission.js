@@ -25,7 +25,7 @@ export function initMissionTab(container, ctx) {
         <label><input id="m-strict" type="checkbox" /> 強制按住才走</label>
       </div>
       <div class="row">
-        <button id="m-arm" class="btn btn-success" type="button">Arm &amp; Run 武裝啟動</button>
+        <button id="m-arm" class="btn btn-success" type="button">開始自動跑圈</button>
         <button id="m-hold-btn" class="btn btn-primary" type="button" hidden>按住自動行駛</button>
         <button id="m-stop" class="btn btn-danger" type="button">停止任務</button>
         <button id="m-export-map" class="btn" type="button">匯出地圖</button>
@@ -108,7 +108,7 @@ export function initMissionTab(container, ctx) {
       strict_hold: strictBox.checked,
     };
     const res = await ctx.api("POST", "/api/mission/arm", payload);
-    msgEl.textContent = res.ok ? `已武裝啟動 (${res.message})` : `啟動失敗: ${res.message}`;
+    msgEl.textContent = res.ok ? `已開始自動跑圈 (${res.message})` : `啟動失敗: ${res.message}`;
   });
 
   container.querySelector("#m-stop").addEventListener("click", async () => {

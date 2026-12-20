@@ -13,7 +13,12 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "port",
                 default_value="9443",
-                description="HTTPS/WSS listen port for R550 Control Console",
+                description="Listen port for R550 Control Console (HTTP/WS by default; HTTPS/WSS when tls:=true)",
+            ),
+            DeclareLaunchArgument(
+                "tls",
+                default_value="false",
+                description="Enable HTTPS/WSS on Control Console port (default: false)",
             ),
             DeclareLaunchArgument(
                 "monitor_port",
@@ -36,6 +41,7 @@ def generate_launch_description() -> LaunchDescription:
                 description="Whether to auto-start the ROS stack on console startup",
             ),
             SetEnvironmentVariable("R550_WEB_PORT", LaunchConfiguration("port")),
+            SetEnvironmentVariable("R550_WEB_TLS", LaunchConfiguration("tls")),
             SetEnvironmentVariable("R550_MONITOR_PORT", LaunchConfiguration("monitor_port")),
             SetEnvironmentVariable("R550_VAR_DIR", LaunchConfiguration("var_dir")),
             SetEnvironmentVariable("R550_WS_DIR", LaunchConfiguration("ws_dir")),

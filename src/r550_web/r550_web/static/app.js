@@ -110,7 +110,7 @@ function updateTopbar(status) {
   document.getElementById("chip-vel").innerHTML = `速度 <b>${Number(vx).toFixed(2)} / ${Number(wz).toFixed(2)}</b>`;
   const chipStack = document.getElementById("chip-stack");
   chipStack.className = `chip ${stack.running ? "good" : ""}`;
-  chipStack.innerHTML = `堆疊 <b>${stack.running ? "運行中" : "停止"}</b>`;
+  chipStack.innerHTML = `車載系統 <b>${stack.running ? "運行中" : "未啟動"}</b>`;
 }
 
 function updateRtt(ms) {
