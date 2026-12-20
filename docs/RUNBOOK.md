@@ -126,5 +126,5 @@ docker compose --profile orin config >/dev/null
 | 輪子不動，顯示 `IDLE_DISARMED` | 總開關已開但未按住 D-pad 或未武裝任務 | 按住 8-way D-pad 或點擊「開始自動跑圈」 |
 | 急停無法解除 | 電池仍低於 `10.7 V` 遲滯門檻或底盤回授斷線 | 更換充電池或檢查 C30D 中間 USB-C 連線後再重設 |
 | 遙控頓挫「轉、直、轉、直」 | 宿主 Wi-Fi `power_save` 未關閉或訊號過弱 | 於 Orin 執行 `sudo iw dev wlan0 set power_save off` |
-| 「AI 畫面辨識」回報逾時或空白 | 模型冷載入（`~133 s`）或未拉取模型 | 確認 `timeout_sec >= 180.0` 及 `ollama list` 已拉取 `qwen3.5:0.8b` |
+| 「AI 畫面辨識」回報逾時或空白 | 模型冷載入含首次推論（`~250 s`）或未拉取模型 | 確認 `timeout_sec >= 300.0` 及 `ollama list` 已拉取 `qwen3.5:0.8b` |
 | 黑泡棉窄走道建圖整張歪斜 | 斜射回波扭曲 `slam_toolbox` 掃描匹配 | 確認實車已套用 `use_scan_matching: false` 防漂移組態 |

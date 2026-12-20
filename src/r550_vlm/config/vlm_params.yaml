@@ -11,7 +11,7 @@ r550_vlm:
     language: "Chinese - Traditional Chinese"
     paused: true
     max_tokens: 128
-    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-12 (Orin Nano cold-load takes ~133s)
-    timeout_sec: 180.0
+    # Ref: docs/PHYSICAL_DEFECTS.md#PHY-12 (Orin Nano cold-load ~157s + first prompt ~93s ≈ 250s)
+    timeout_sec: 300.0
     max_image_size: 640
     jpeg_quality: 85

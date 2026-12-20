@@ -187,9 +187,9 @@ _PKG_ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Ref: docs/REFERENCE.md#ENV-CONFIG
 EXPECTED_DEFAULT_MODEL = 'qwen3.5:0.8b'
 # Ref: docs/PHYSICAL_DEFECTS.md#PHY-12
-EXPECTED_TIMEOUT_SEC = 180.0
+EXPECTED_TIMEOUT_SEC = 300.0
 # Ref: docs/PHYSICAL_DEFECTS.md#PHY-12
-EXPECTED_SCHEMA_TIMEOUT_MAX_SEC = 300.0
+EXPECTED_SCHEMA_TIMEOUT_MAX_SEC = 600.0
 
 
 def _sample_jpeg_bytes() -> bytes:

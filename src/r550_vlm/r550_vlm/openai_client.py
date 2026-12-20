@@ -14,8 +14,8 @@ DEFAULT_API_BASE_URL = 'http://127.0.0.1:11434/v1'
 DEFAULT_API_KEY = 'ollama'
 # Ref: docs/REFERENCE.md#ENV-CONFIG (lightweight VLM verified on Orin Nano unified memory)
 DEFAULT_MODEL = 'qwen3.5:0.8b'
-# Ref: docs/PHYSICAL_DEFECTS.md#PHY-12 (Orin Nano cold-load takes ~133s)
-ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 180.0
+# Ref: docs/PHYSICAL_DEFECTS.md#PHY-12 (Orin Nano cold-load ~157s + first prompt ~93s ≈ 250s)
+ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 300.0
 
 
 def _build_extra_body(model: str) -> dict[str, str] | None:

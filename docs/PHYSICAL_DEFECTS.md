@@ -22,7 +22,7 @@
 | `#PHY-09` | 2026-11-28 / 12-01 | ICM20948 陀螺儀比例因子跨日溫漂 `0.1%–0.7%`（**漂移修正 B**） | `GYRO_Z_SCALE = 1.0032`；長期解耦待辦 `WallHeading` |
 | `#PHY-10` | 2026-11-28 | Wi-Fi `power_save` 致遙控心跳抖動 `> 0.35 s` 急煞 | 宿主永久關閉省電 + 預檢檢查 |
 | `#PHY-11` | 硬體設計期 | CH9102 同晶片混序、燒錄口、`byte[1]!=0` 與 E351S 壓降 | `by-id` 鎖定 + `0x00` 封包 + `2.0 s` LPF / `0.2 V` 遲滯 |
-| `#PHY-12` | 2026-12-09 / 12-12 | Jetson Orin Nano VLM 冷載入耗時 `~133 s` | `ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 180.0` |
+| `#PHY-12` | 2026-12-09 / 12-20 | Jetson Orin Nano VLM 冷載入含首次推論耗時 `~250 s` | `ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 300.0` |
 | `#PHY-13` | 2026-12-10 | `qwen3.5*` 預設思考耗盡 `128 tokens` 回傳空白與雙駐留 OOM | `reasoning_effort='none'` + `qwen3.5:0.8b` + `MAX_LOADED_MODELS=1` |
 | `#PHY-14` | 2026-12-14 | `llama.cpp`／Ollama 預設切出 8 GB Host RAM KV Cache | `LLAMA_ARG_CACHE_RAM=0` + `OLLAMA_NUM_PARALLEL=1` |
 | `#PHY-15` | 賽道幾何期 | 後軸中心不對稱偏移與 `>= 15 cm` 障礙物高度約束 | `REAR_AXLE_TO_CHASSIS_CENTER_M = 0.1045` / 模擬 `0.20 m` 隔板 |
@@ -87,10 +87,10 @@
 - **物理現象與根因（Why）**：① C30D 與 N10P 使用相同 USB-UART VID:PID（`1a86:55d4`），插拔順序隨機交換 `/dev/ttyACM*`；② C30D 右側 USB-C 為燒錄口；③ 控制封包 `byte[1]` 若非 `0x00` 會觸發底盤韌體自動回充模式；④ 電池瞬間大電流拉載會使瞬間電壓跌破 `10.5 V`。
 - **解決方案**：① 強制綁定 `/dev/serial/by-id/*_0002-if00` 與 `0001-if00`；② 封包組裝器鎖死 `byte[1] = 0x00`；③ 低電壓保護採用 `2.0 s` 低通濾波搭配 `0.2 V` 遲滯（`< 10.5 V` 跳脫、回升 `>= 10.7 V` 才允許解除急停）。
 
-### `#PHY-12` Jetson Orin Nano 統一記憶體 VLM 冷載入耗時 `~133 s`
-- **時間點**：2026-12-09～12-12 實機量測（`real` 分支 commit `d0905fe6`）。
-- **物理現象與根因（Why）**：Orin Nano 採用 CPU/GPU 共享統一記憶體，首次將 VLM 權重載入 GPU 常駐實測耗時約 `133 s`，首次推論約 `65 s`（熱推論穩定後為 `4–13 s`）。預設 `30 s` 逾時會在每次冷載入時直接中斷請求，使模型永遠無法完成載入。
-- **解決方案**：將 `r550_vlm` 預設 `timeout_sec` 提升為 `ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 180.0`，並將 `settings_schema.yaml` 滑桿上限放寬至 `300.0 s`。
+### `#PHY-12` Jetson Orin Nano 統一記憶體 VLM 冷載入與首次推論耗時 `~250 s`
+- **時間點**：2026-12-09～12-12 實機量測（`real` 分支 commit `d0905fe6`）；2026-12-20 JetPack 7.2 實測復現逾時並調升。
+- **物理現象與根因（Why）**：Orin Nano 採用 CPU/GPU 共享統一記憶體，早期量測冷載入約 `133 s`、首次推論約 `65 s`（熱推論穩定後為 `1–13 s`）。2026-12-20 於 JetPack 7.2 實測 `qwen3.5:0.8b`（含 `mmproj` 與 draft 模型）冷載入達 `157.2 s`，加上首次影像與提示詞處理 `92.5 s`（合計約 `250 s`），導致原本 `180.0 s` 逾時在首次請求直接噴出 `APITimeoutError`。
+- **解決方案**：將 `r550_vlm` 預設 `timeout_sec` 提升為 `ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 300.0`，並將 `settings_schema.yaml` 上限放寬至 `600.0 s`。
 
 ### `#PHY-13` `qwen3.5*` 預設思考模式耗盡 tokens 與切換模型雙駐留 OOM
 - **時間點**：2026-12-10 實測修復（`real` 分支 commits `f16dbd99`, `c2089d7e`）。

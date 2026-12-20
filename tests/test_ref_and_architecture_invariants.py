@@ -177,8 +177,8 @@ def test_key_physical_and_env_constants_match_docs() -> None:
     assert "REAR_AXLE_TO_CHASSIS_CENTER_M" in ref_text and "0.1045" in ref_text
     assert "REAR_AXLE_TO_CHASSIS_CENTER_M = 0.1045" in phy_text
 
-    assert vlm_timeout == pytest.approx(180.0, abs=1e-9)
-    assert "ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 180.0" in phy_text
+    assert vlm_timeout == pytest.approx(300.0, abs=1e-9)
+    assert "ORIN_VLM_COLD_LOAD_TIMEOUT_SEC = 300.0" in phy_text
 
     assert range_offset == pytest.approx(0.036, abs=1e-9)
     assert "0.036 m" in ref_text
